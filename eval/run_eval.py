@@ -100,8 +100,10 @@ def file_sha(path):
 
 
 def environment(provider, model):
+    from partpilot.agent import budgets
     env = {"python": platform.python_version(), "platform": platform.platform(), "cpu_count": os.cpu_count(),
-           "provider": provider, "model": model, "utc": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+           "provider": provider, "model": model, "utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+           "turn_budgets": budgets()}
     try:
         env["git_commit"] = subprocess.run(["git", "-C", ROOT, "rev-parse", "HEAD"], capture_output=True, text=True,
                                            timeout=10).stdout.strip() or None
