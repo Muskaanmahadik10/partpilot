@@ -1,0 +1,12 @@
+{
+ "schema_version": 2,
+ "sets": {
+  "dev": {"file": "eval/eval_set.json", "sha256": "e30d87105e87865a394eb2af78c3ff47ab4312a05a1443efad77ebd8e3821dbc", "cases": 20,
+          "status": "development set: written with the code in Nov 2026; E06/E07 exposed the MPN-resolution fix; several questions match UI examples. Use for diagnostics, not as a headline.",
+          "changes": ["2026-12-13 E12 expected answer changed to a refusal after the cost-statistics policy change (commit 7f1e883); no model result involved"]},
+  "holdout": {"file": "eval/holdout_set.json", "sha256": "40aeb8db28be8faa320c496e81f2f1f988bb090a4246f55b9acfe70d7029879b", "cases": 18,
+              "status": "held-out set: written on 2026-12-13 at commit 7f1e883, after the allocator and policy fixes and BEFORE any agent, prompt, grounding or scoring change of that day. Different parts, plants, dates and wording from the dev set, the UI examples and the screenshot prompts. Do not edit; add a new set instead.",
+              "frozen_at_commit": "7f1e883"}
+ },
+ "scoring": "see eval/run_eval.py score(): run status first, then required facts (numbers matched as whole numbers), then forbidden content, then the grounding check"
+}
