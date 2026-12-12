@@ -151,7 +151,7 @@ def build(seed=SEED):
                 attrs["TolerancePct"] = r["tolerance_pct"]
             if r["dielectric"]:
                 attrs["Dielectric"] = r["dielectric"]
-            pn = new_part(key, c, desc, r["manufacturer"], r["mpn"], r["package"], attrs, r["source"])
+            pn = new_part(key, c, desc, r["manufacturer"], r["mpn"], r["package"], attrs, f"{fname}: {r['source']}")
             bom.append([r["assembly"], pn, float(r["qty"]), r["uom"], r["refdes"]])
     for key, c, desc, mfr, mpn, pkg, attrs in EXTRA:
         new_part(key, c, desc, mfr, mpn, pkg, attrs, "synthetic record")
@@ -506,19 +506,80 @@ def build(seed=SEED):
     alts.append(dict(alts[5], SubID="SUB-0102", QtyRatio=0))                        # ratio 0
     alts.append(dict(alts[7], SubID="SUB-0103", Status="approved?", AltPartNo=P["AMS1117-5.0"], Priority=5))  # unknown status
     alts.append(dict(alts[11], SubID="SUB-0104", ValidFrom="2026-09-01", ValidTo="2026-03-01"))  # reversed validity
-    return {"parts_master": master, "part_attributes": attr_rows, "bom": lines, "alternates": alts, "inventory": lots,
+    family = {}
+    for k, r in parts.items():
+        family[r["PartNo"]] = r["source"].split(":")[0] if r["source"] != "synthetic record" else "synthetic"
+    for code, (an, _) in ASSEMBLIES.items():
+        family[an] = {"UNO": "uno_r3.csv", "PIC": "pico.csv", "MK3": "mk3s_plus.csv"}[code[:3]] + " (assembly grouping)"
+    for pn in PRODUCTS:
+        family[pn] = "synthetic product record"
+    lineage = {"parts": {r["PartNo"]: {"family": family[r["PartNo"]], "source_note": r["source"]} for r in parts.values()},
+               "assemblies_and_products": {k: v for k, v in family.items() if k.startswith(("ASM-", "BRD-", "PRN-"))},
+               "bom_lines_by_parent": {}}
+    for ln in lines:
+        par = str(ln["ParentPartNo"])
+        lineage["bom_lines_by_parent"][par] = family.get(par, "planted data-quality row")
+    return {"_lineage": lineage, "parts_master": master, "part_attributes": attr_rows, "bom": lines, "alternates": alts, "inventory": lots,
             "open_po": pos}, P
 
 
+REFERENCE_FAMILIES = {
+    "uno_r3.csv": {"design": "Arduino UNO Rev3 (UNO-TH_Rev3e)",
+                   "upstream": "https://docs.arduino.cc/static/6bb7a3ca51ebee82a252f60c0b418787/A000066-cad-files.zip",
+                   "upstream_revision": "A000066-cad-files.zip, file UNO-TH_Rev3e.sch (Eagle 9.3.1, 2019-03-06); archive hash "
+                                        "not recorded when it was read on 2026-11-23",
+                   "license": "CC BY-SA 4.0 (License.txt in the archive); derived rows shared under CC BY-SA 4.0"},
+    "pico.csv": {"design": "Raspberry Pi Pico R3",
+                 "upstream": "https://pip.raspberrypi.com/documents/RP-008379-DS",
+                 "upstream_revision": "archive sha256 90d120b7664bb1b7a458c50ab65ed087e28116e849f627793dc1ecf1585d415a "
+                                      "(RPI-PICO_PCB-R3_BOM-R3-PUBLIC.xlsx inside)",
+                 "license": "design files 'made available openly, with no limitations' (LICENSE.txt in the archive)"},
+    "mk3s_plus.csv": {"design": "Original Prusa i3 MK3S+ kit (approximation)",
+                      "upstream": "https://github.com/prusa3d/Original-Prusa-i3/tree/MK3S",
+                      "upstream_revision": "branch MK3S at commit 529e5ad6892ce3b25015b7cca7f0481b8335a76c (printed-part "
+                                           "names only); hardware rows are a hand-written approximation of the kit manual",
+                      "license": "GPL-2.0 (repository LICENSE); derived rows shared under GPL-2.0"},
+}
+
+
+def _sha(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def write(tables, out=OUT):
+    """Writes the CSV tables plus lineage.json (where every part and BOM line comes from, input hashes, licenses) and
+    NOTICE.md (attribution and license terms that travel with the exported data)."""
+    import json
     os.makedirs(out, exist_ok=True)
+    lineage = tables.get("_lineage", {})
+    refs = {}
+    for fname, meta in REFERENCE_FAMILIES.items():
+        path = os.path.join(REF, fname)
+        with open(path, encoding="utf-8") as f:
+            nrows = sum(1 for _ in csv.DictReader(f))
+        refs[fname] = {**meta, "input_file": f"data/reference/{fname}", "input_sha256": _sha(path), "rows": nrows}
+    manifest = {"generator": "data/generate.py", "seed": SEED, "baseline": str(BASELINE), "reference_families": refs,
+                "synthetic": "plants, suppliers, prices, lead times, stock lots, purchase orders, substitute records, "
+                             "internal part numbers, packaging items and the planted data-quality rows",
+                "row_counts": {k: len(v) for k, v in tables.items() if not k.startswith("_")}, **lineage}
+    with open(os.path.join(out, "lineage.json"), "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=1)
+    with open(os.path.join(REF, "SOURCES.md"), encoding="utf-8") as f:
+        notice = f.read()
+    with open(os.path.join(out, "NOTICE.md"), "w", encoding="utf-8") as f:
+        f.write("# Notice for the exported PartPilot sample data\n\nThese tables mix rows derived from public open-hardware "
+                "designs with synthetic rows; lineage.json says which is which for every part and BOM parent.\n\n" + notice)
     for name, rows in tables.items():
+        if name.startswith("_"):
+            continue
         cols = list(rows[0].keys())
         with open(os.path.join(out, f"{name}.csv"), "w", encoding="utf-8", newline="") as f:
             w = csv.DictWriter(f, fieldnames=cols)
             w.writeheader()
             w.writerows(rows)
-    return {k: len(v) for k, v in tables.items()}
+    return {k: len(v) for k, v in tables.items() if not k.startswith("_")}
 
 
 def main():

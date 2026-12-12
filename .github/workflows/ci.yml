@@ -9,30 +9,37 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]   # supported versions (README)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements-lock.txt
+      - run: pip check
       # tests generate and clean their own data in a temp folder; no API key is needed (mock / offline LLM)
-      - run: python -m pytest -q --cov=partpilot --cov-report=xml --cov-report=term
+      - run: python -m pytest -q --cov=partpilot --cov=streamlit_app --cov-report=xml --cov-report=term --cov-fail-under=85
+      # published tables must match the committed per-case artifacts (fails on a stale README or summary)
+      - run: python eval/summary.py --check
       - run: python data/generate.py && python -m partpilot.clean
-      - run: python eval/run_eval.py
+      # per-case gate: any offline case that flips from its pinned outcome fails the build
+      - run: python eval/run_eval.py --cases dev --out ci-reports --expect eval/expected_offline.json
+      - run: python eval/run_eval.py --cases holdout --out ci-reports --expect eval/expected_offline.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: reports
+          name: reports-${{ matrix.python-version }}
           path: |
             reports/cleaning_report.md
-            reports/eval_offline_offline.json
-      # Coverage upload. Public repos can upload without a token only if the Codecov org setting
-      # "Token authentication for public repositories" is off; otherwise add the CODECOV_TOKEN secret.
-      # Until then this step may fail; it does not fail CI.
+            ci-reports/
+      # Coverage upload is optional and separate from the gate above (local coverage floor: 85 %).
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
-        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        if: matrix.python-version == '3.12' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           files: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}

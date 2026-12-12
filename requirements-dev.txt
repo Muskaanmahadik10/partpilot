@@ -1,3 +1,7 @@
 -r requirements.txt
 pytest==9.2.0
 pytest-cov>=7.1.0
+# Locked, hash-pinned sets (universal: Linux/Windows/macOS, Python 3.12-3.13). Regenerate after editing this file or
+# requirements.txt:
+#   python -m uv pip compile --universal --python-version 3.12 --generate-hashes -o requirements-lock.txt requirements-dev.txt
+#   python -m uv pip compile --universal --python-version 3.12 --generate-hashes -o requirements-runtime-lock.txt requirements.txt

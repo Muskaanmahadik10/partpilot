@@ -61,3 +61,23 @@ def test_generator_is_deterministic():
     a, _ = generate.build(42)
     b, _ = generate.build(42)
     assert a == b
+
+
+def test_export_lineage_and_notice(tmp_path):
+    """Every exported part and BOM parent has a source family; reference inputs carry hash, revision and license."""
+    import json as _json
+
+    import generate
+    tables, P = generate.build(42)
+    generate.write(tables, str(tmp_path))
+    lin = _json.load(open(tmp_path / "lineage.json", encoding="utf-8"))
+    assert set(lin["reference_families"]) == {"uno_r3.csv", "pico.csv", "mk3s_plus.csv"}
+    for fam in lin["reference_families"].values():
+        assert len(fam["input_sha256"]) == 64 and fam["license"] and fam["upstream_revision"] and fam["rows"] > 0
+    assert lin["parts"][P["RP2040"]]["family"] == "pico.csv"
+    assert lin["parts"][P["ATMEGA16U2-MU"]]["family"] == "uno_r3.csv"
+    assert lin["parts"][P["NCV1117ST50T3G"]]["family"] == "synthetic"
+    assert lin["assemblies_and_products"]["ASM-34100"].startswith("mk3s_plus.csv")
+    assert lin["bom_lines_by_parent"]["ASM-36900"] == "planted data-quality row"
+    assert "CC BY-SA 4.0" in (tmp_path / "NOTICE.md").read_text(encoding="utf-8")
+    assert not (tmp_path / "_lineage.csv").exists()
