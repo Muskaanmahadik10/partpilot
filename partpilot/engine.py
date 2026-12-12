@@ -318,129 +318,73 @@ def shortage(product: str, qty: float, plant: str, day, include_po: bool = False
 
 
 def max_buildable(product: str, plant: str, day, include_po=True, use_alternates=True, upper=None) -> dict:
-    """Largest N such that every position is covered by primary stock + legally usable substitutes.
-    With MixAllowed = N a parent assembly is all-primary or all-substitute, so substitution is counted in whole parent
-    assemblies. A substitute's supply is shared with that part's own demand in the same build."""
-    D, day = data(), d_(day)
-    ex1 = explode(product, 1, day)
-    per = defaultdict(float)
-    for p in ex1["positions"]:
-        per[p["component"]] += p["qty_per_unit"]
-    supply = {}
+    """Largest whole number of products buildable from stock (+ counted POs, + legal substitutes), solved exactly with
+    one allocation model (partpilot/allocator.py): a spare is never counted twice and BOM row order does not matter.
+    status: ok | incomplete_bom (an assembly in the tree has no effective lines; the result is an upper bound for the
+    listed lines only) | no_effective_bom (nothing to build on that date; max_units is None, never a search ceiling)."""
+    import sys
 
-    def sup(part):
-        if part not in supply:
-            s = available(part, plant, day)["available"]
-            if include_po:
-                s += in_transit(part, plant, day)["in_transit"]
-            supply[part] = s
-        return supply[part]
-    opts_cache = {}
-
-    def per_parent(comp, parent):
-        return sum(x["per_parent"] for x in ex1["positions"] if x["component"] == comp and x["parent"] == parent)
-
-    def feasible(n):
-        remaining, plan = {}, []
-        for comp, r in per.items():
-            s = sup(comp)
-            if round_up(n * r, D.parts[comp]["UoM"]) <= s + 1e-9:
-                continue
-            if not use_alternates:
-                return False, plan
-            deficit, covered = n * r - s, 0.0
-            for p in [p for p in ex1["positions"] if p["component"] == comp]:
-                key = (comp, p["parent"])
-                if key not in opts_cache:
-                    opts_cache[key] = alternate_options(comp, p["parent"], product, day)["usable"]
-                max_asm = n * p["parents_per_unit"]
-                for o in opts_cache[key]:
-                    if covered >= deficit - 1e-9:
-                        break
-                    members = _members(o, p["parent"], product, day)
-                    if members is None:
-                        continue
-                    for m in members:
-                        m["primary"] = m["primary"] or comp
-                    cap = math.inf
-                    for m in members:
-                        pa = per_parent(m["primary"], p["parent"])
-                        if pa <= 0:
-                            cap = 0
-                            break
-                        left = remaining.get(m["substitute"], sup(m["substitute"]) - per.get(m["substitute"], 0) * n)
-                        cap = min(cap, math.floor(max(left, 0) / (pa * m["ratio"]) + 1e-9))
-                    need_asm = math.ceil((deficit - covered) / p["per_parent"] - 1e-9)
-                    use = int(min(cap, need_asm, max_asm))
-                    if use <= 0:
-                        continue
-                    for m in members:
-                        pa = per_parent(m["primary"], p["parent"])
-                        remaining[m["substitute"]] = (remaining.get(m["substitute"], sup(m["substitute"]) - per.get(m["substitute"], 0) * n)
-                                                      - use * pa * m["ratio"])
-                    covered += use * p["per_parent"]
-                    plan.append({"primary": comp, "parent": p["parent"], "assemblies_switched": use,
-                                 "substitutes": [(m["primary"], m["substitute"], m["record"]) for m in members]})
-            if covered < deficit - 1e-9:
-                return False, plan
-        return True, plan
-    lo, hi = 0, int(upper) if upper else 100000
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if feasible(mid)[0]:
-            lo = mid
-        else:
-            hi = mid - 1
-    ok, plan = feasible(lo)
-    limiting = []
-    if not feasible(lo + 1)[0]:
-        # a part limits the build only if lo+1 is still infeasible when every OTHER short part has unlimited supply
-        cand = [c for c, r in per.items() if round_up((lo + 1) * r, D.parts[c]["UoM"]) > sup(c) + 1e-9]
-        saved = {c: supply[c] for c in cand}
-        for c in cand:
-            for o in cand:
-                supply[o] = saved[o] if o == c else float("inf")
-            if not feasible(lo + 1)[0]:
-                limiting.append(c)
-        supply.update(saved)
-    return {"product": product, "plant": plant, "date": str(day), "max_units": lo, "substitution_plan": plan,
-            "limiting_parts": limiting, "include_po": include_po, "use_alternates": use_alternates}
+    from .allocator import Model
+    day = d_(day)
+    m = Model(sys.modules[__name__], product, plant, day, include_po=include_po, use_alternates=use_alternates)
+    out = {"product": product, "plant": plant, "date": str(day), "include_po": include_po, "use_alternates": use_alternates,
+           "status": m.status, "assemblies_without_bom": m.explosion["assemblies_without_bom"]}
+    if m.status == "no_effective_bom":
+        return {**out, "max_units": None, "substitution_plan": [], "limiting_parts": [],
+                "note": "no effective BOM lines for this product on this date, so no buildable quantity can be given"}
+    best, x = m.max_units()
+    capped = upper is not None and best > int(upper)
+    shown = min(best, int(upper)) if upper is not None else best
+    plan = m.plan(x) if x is not None else []
+    if capped:
+        x2 = m._solve(n_fixed=shown, objective="priority")
+        plan = m.plan(x2) if x2 is not None else []
+    out.update({"max_units": shown, "substitution_plan": plan,
+                "limiting_parts": [] if capped else m.limiting(best),
+                "allocation": "exact integer program over stock, counted POs and legal substitutes; priority is the tie-break"})
+    if capped:
+        out["capped_at_request"] = True
+        out["note"] = f"at least {int(upper)} units are buildable; the search stopped at the requested quantity"
+    if m.status == "incomplete_bom":
+        out["note"] = "some assemblies have no effective BOM lines; the quantity ignores their missing components"
+    return out
 
 
 def shortage_after_alternates(product: str, qty: float, plant: str, day, include_po: bool = True) -> dict:
-    """What is still short for `qty` units after (optionally) open POs and legally usable substitutes."""
-    day = d_(day)
+    """What is still short for `qty` units after (optionally) open POs and legal substitutes. Uses the same allocation
+    model as max_buildable, so coverage is consistent with the buildable quantity and no spare covers two shortages."""
+    import sys
+
+    from .allocator import Model
+    D, day = data(), d_(day)
     base = shortage(product, qty, plant, day, include_po=include_po)
-    ex1 = explode(product, 1, day)
+    m = Model(sys.modules[__name__], product, plant, day, include_po=include_po, use_alternates=True)
+    if m.status == "no_effective_bom":
+        return {"product": product, "qty": qty, "plant": plant, "date": str(day), "include_po": include_po, "items": [],
+                "status": m.status, "still_short_substitutes": []}
+    x, short = m.shortage(int(math.ceil(qty)))
+    plan = m.plan(x)
+    freed = defaultdict(float)
+    for j, o in enumerate(m.options):
+        use = int(round(x[1 + j]))
+        for k, q in o["frees"].items():
+            freed[k] += use * q
+
+    def rnd(k, v):
+        if v <= 1e-6:
+            return 0
+        return round_up(v, D.parts[k]["UoM"])
     out = []
     for it in base["short_items"]:
         comp = it["component"]
-        covered, used = 0.0, []
-        for p in [p for p in ex1["positions"] if p["component"] == comp]:
-            for o in alternate_options(comp, p["parent"], product, day)["usable"]:
-                members = _members(o, p["parent"], product, day)
-                if members is None:
-                    continue
-                cap, detail = math.inf, []
-                for m in members:
-                    m["primary"] = m["primary"] or comp
-                    pa = sum(x["per_parent"] for x in ex1["positions"] if x["component"] == m["primary"] and x["parent"] == p["parent"])
-                    s = available(m["substitute"], plant, day)["available"] + (
-                        in_transit(m["substitute"], plant, day)["in_transit"] if include_po else 0)
-                    own = sum(x["qty_per_unit"] for x in ex1["positions"] if x["component"] == m["substitute"]) * qty
-                    c = math.floor(max(s - own, 0) / (pa * m["ratio"]) + 1e-9) if pa else 0
-                    detail.append({"switch": f"{m['primary']} -> {m['substitute']}", "record": m["record"],
-                                   "substitute_supply": s, "per_assembly": pa * m["ratio"], "assemblies_possible": c})
-                    cap = min(cap, c)
-                need_asm = math.ceil((it["short"] - covered) / p["per_parent"] - 1e-9)
-                use = int(min(cap, need_asm))
-                if use > 0:
-                    covered += use * p["per_parent"]
-                    used.append({"parent": p["parent"], "refdes": p["refdes"], "matched_set": o["matched_set"],
-                                 "assemblies_switched": use, "members": detail})
-        still = max(it["short"] - covered, 0)
-        out.append({**it, "covered_by_substitutes": round(covered, 2), "still_short": round(still, 2), "substitutes_used": used})
-    return {"product": product, "qty": qty, "plant": plant, "date": str(day), "include_po": include_po, "items": out}
+        used = [p for p in plan if p["primary"] == comp]
+        out.append({**it, "covered_by_substitutes": round(freed.get(comp, 0.0), 2),
+                    "still_short": rnd(comp, short.get(comp, 0.0)), "substitutes_used": used})
+    extra = [{"component": k, "still_short": rnd(k, v), "note": "substitute consumed elsewhere in this plan"}
+             for k, v in short.items() if v > 1e-6 and k not in {i["component"] for i in base["short_items"]}]
+    return {"product": product, "qty": qty, "plant": plant, "date": str(day), "include_po": include_po, "items": out,
+            "status": m.status, "still_short_substitutes": extra,
+            "allocation": "exact integer program shared with max_buildable"}
 
 
 def product_context(assembly: str):

@@ -137,11 +137,13 @@ def answer(user: User, q: str):
         e = _err(res)
         if e:
             return e + basis, calls
+        if res.get("max_units") is None:
+            return (f"No buildable quantity for {P['product']} on {P['date']}: {res.get('note', 'no effective BOM')}." + basis), calls
         return (f"Maximum buildable {P['product']} at {P['plant']} on {P['date']}: {res['max_units']} units.\n"
                 f"Limiting part(s): {', '.join(res['limiting_parts']) or 'none'}.\n"
                 f"Open POs counted: {res['include_po']}; legal substitutes allowed: {res['use_alternates']}.\n"
-                + "".join(f"- {x['primary']}: {x['assemblies_switched']} x {x['parent']} switched to "
-                          + ", ".join(f"{s[1]} (record {s[2]})" for s in x["substitutes"]) + "\n"
+                + "".join(f"- {x['primary']}: {x['assemblies_switched']} x {x['parent']} switched to {x['substitute']} "
+                          f"(record {x['record']}" + (f", matched set {x['matched_set']}" if x.get("matched_set") else "") + ")\n"
                           for x in res.get("substitution_plan", []))
                 + basis), calls
 

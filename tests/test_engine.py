@@ -47,9 +47,9 @@ def test_max_buildable_scenarios():
 
 def test_matched_set_switches_together(pn):
     m = E.max_buildable("BRD-UNO3", "NRG", "2027-03-15")
-    xt = [x for x in m["substitution_plan"] if x["primary"] == pn("ABLS-16.000MHZ-B4-T")][0]
-    assert {s[1] for s in xt["substitutes"]} == {pn("ECS-160-20-5PX-TR"), pn("GRM1885C1H270JA01D")}
-    assert xt["assemblies_switched"] == 100
+    rows = [x for x in m["substitution_plan"] if x["matched_set"] == "SET-01"]
+    assert {x["substitute"] for x in rows} == {pn("ECS-160-20-5PX-TR"), pn("GRM1885C1H270JA01D")}
+    assert {x["assemblies_switched"] for x in rows} == {100}          # both members switch on the same 100 boards
 
 
 def test_shortage_with_and_without_po(pn):
@@ -108,3 +108,74 @@ def test_pending_approval_makes_substitute_usable(pn, state_dir):
     (state_dir / "approvals.json").write_text(json.dumps({"SUB-0017": {"decision": "approve"}}))
     ok, _ = _opts(pn, "W25Q16JVUXIQ", "ASM-21000", "BRD-PICO")
     assert ok == {pn("GD25Q16CEIGR")}
+
+
+# ---------------------------------------------------------------- allocation regressions (audit PP-01 / PP-02)
+from datetime import date as _date  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
+_DAY = _date(2027, 3, 15)
+_A, _B, _X, _Y = "CA-9101", "CA-9102", "CA-9103", "CA-9104"
+
+
+def _fake(primaries, alts, stocks):
+    """Tiny synthetic plant: product BRD-UNO3 needs one of each primary; alts = (primary, substitute, priority)."""
+    from collections import defaultdict
+    parts = {p: {"UoM": "PCS", "Description": p, "Lifecycle": "Active"} for p in (_A, _B, _X, _Y)}
+    attrs = {p: {"RoHS": "Y", "Capacitance": 100} for p in parts}
+    children = {"BRD-UNO3": [{"Child": p, "From": _DAY, "To": None, "Qty": 1, "Scrap": 0, "LineNo": i, "RefDes": f"C{i}"}
+                             for i, p in enumerate(primaries, 1)]}
+    by = defaultdict(list)
+    for i, (pr, sub, prio) in enumerate(alts, 1):
+        rec = {"Primary": pr, "Alt": sub, "SubID": f"SUB-{9100 + i}", "QtyRatio": 1, "Priority": prio, "TwoWay": "N",
+               "Status": "Approved", "ValidFrom": _DAY, "ValidTo": None, "Scope": "GLOBAL", "ScopeValue": "",
+               "MixAllowed": "N", "SetID": ""}
+        by[pr].append(rec)
+        by[sub].append(rec)
+    inv = {p: [{"Plant": "NRG", "QC": "RELEASED", "Shelf": False, "Avail": q}] for p, q in stocks.items()}
+    return SimpleNamespace(parts=parts, attrs=attrs, children=children, alt_by_part=by, alts=[], inv_by=inv, po_by={},
+                           approved_pending=dict)
+
+
+def test_shared_alternate_allocation():
+    """One spare X can cover A or B, never both; shortage coverage and max-build must agree."""
+    d = _fake([_A, _B], [(_A, _X, 1), (_B, _X, 1)], {_X: 1})
+    with patch.object(E, "data", return_value=d):
+        r = E.shortage_after_alternates("BRD-UNO3", 1, "NRG", _DAY, include_po=False)
+        m = E.max_buildable("BRD-UNO3", "NRG", _DAY, include_po=False)
+    assert sum(i["covered_by_substitutes"] for i in r["items"]) == 1
+    assert sum(i["still_short"] for i in r["items"]) == 1
+    assert m["max_units"] == 0
+
+
+def test_max_build_invariant_under_bom_order():
+    alts = [(_A, _X, 1), (_A, _Y, 2), (_B, _X, 1)]
+    results = []
+    for order in ([_A, _B], [_B, _A]):
+        with patch.object(E, "data", return_value=_fake(order, alts, {_X: 1, _Y: 1})):
+            m = E.max_buildable("BRD-UNO3", "NRG", _DAY, include_po=False)
+        results.append(m)
+        assert {(p["primary"], p["substitute"]) for p in m["substitution_plan"]} == {(_A, _Y), (_B, _X)}
+    assert [m["max_units"] for m in results] == [1, 1]
+
+
+def test_max_build_missing_bom():
+    with patch.object(E, "data", return_value=_fake([], [], {})):
+        m = E.max_buildable("BRD-UNO3", "NRG", _DAY, include_po=False)
+    assert m["max_units"] is None and m["status"] == "no_effective_bom" and m["limiting_parts"] == []
+
+
+def test_max_build_crosses_search_ceiling():
+    with patch.object(E, "data", return_value=_fake([_A], [], {_A: 100_001})):
+        m = E.max_buildable("BRD-UNO3", "NRG", _DAY, include_po=False)
+        capped = E.max_buildable("BRD-UNO3", "NRG", _DAY, include_po=False, upper=500)
+    assert m["max_units"] == 100_001 and m["limiting_parts"] == [_A]
+    assert capped["max_units"] == 500 and capped["capped_at_request"] is True
+
+
+def test_priority_is_the_tie_break():
+    """Two equally feasible substitutes: the lower Priority number is used."""
+    with patch.object(E, "data", return_value=_fake([_A], [(_A, _X, 2), (_A, _Y, 1)], {_X: 5, _Y: 5})):
+        m = E.max_buildable("BRD-UNO3", "NRG", _DAY, include_po=False, upper=1)
+    assert [(p["substitute"], p["assemblies_switched"]) for p in m["substitution_plan"]] == [(_Y, 1)]

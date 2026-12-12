@@ -122,8 +122,9 @@ def shortage_simulation(user: User, product: str, qty: float, plant: str, date: 
         m = E.max_buildable(product, plant, date, include_po=include_open_po, use_alternates=True, upper=int(qty))
         return {"product": product, "qty": qty, "plant": plant, "production_date": date, "include_open_po": include_open_po,
                 "short_before_and_after_substitutes": items,
-                "still_short": [{"component": i["component"], "still_short": i["still_short"]} for i in items if i["still_short"] > 0],
-                "max_units_buildable": m["max_units"], "limiting_parts": m["limiting_parts"],
+                "still_short": [{"component": i["component"], "still_short": i["still_short"]} for i in items if i["still_short"] > 0]
+                + r.get("still_short_substitutes", []),
+                "max_units_buildable": m["max_units"], "limiting_parts": m["limiting_parts"], "status": m.get("status"),
                 "rules": f"PO: open, ETA + {E.INSPECTION_DAYS} days <= production date. Substitutes: approval, validity, direction, "
                          "no chaining, scope, lifecycle, spec check, ratio, no mixing, matched sets, priority."}
     s = E.shortage(product, qty, plant, date, include_po=include_open_po)
