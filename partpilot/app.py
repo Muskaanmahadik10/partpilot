@@ -65,9 +65,13 @@ def main():
         if out is not None:
             print(out)
             continue
-        print(conv.ask(q))
+        print(conv.ask(q))  # never raises: provider failures come back as a message with status provider_error
+        if conv.last_facts:
+            print("\nVerified tool facts:\n" + conv.last_facts)
         s = conv.last_stats
-        print(f"\n[tokens in {s['in_tokens']} / out {s['out_tokens']}, tools {s['tool_calls']}, {s['seconds']} s, est. ${s['cost_usd']}]")
+        cost = "unknown" if s["cost_usd"] is None else f"${s['cost_usd']}"
+        print(f"\n[status {s['status']}, tokens in {s['in_tokens']} / out {s['out_tokens']}, tools {s['tool_calls']}, "
+              f"{s['seconds']} s, est. API cost {cost}]")
 
 
 if __name__ == "__main__":

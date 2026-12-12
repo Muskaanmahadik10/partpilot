@@ -127,3 +127,176 @@ def test_ollama_request_shape(monkeypatch):
     out = llm.chat([{"role": "user", "content": "q"}], "s", tools=[{"name": "x", "description": "d", "input_schema": {}}])
     assert seen["url"] == "http://localhost:11434/v1/chat/completions" and "authorization" not in seen["headers"]
     assert seen["body"]["tools"][0]["type"] == "function" and out["content"][0]["text"] == "hi"
+
+
+# ---------------------------------------------------------------- grounding regressions (audit PP-03)
+import os as _os  # noqa: E402
+
+from partpilot import grounding as G  # noqa: E402
+from partpilot import tools as T  # noqa: E402
+from partpilot.perm import User  # noqa: E402
+
+_FX = json.load(open(_os.path.join(_os.path.dirname(__file__), "fixtures", "historical_answers.json"), encoding="utf-8"))
+
+
+def _res(u, name, **a):
+    return (name, a, T.run(u, name, a))
+
+
+def _ctx(case):
+    es, pl, ln = (User("e", "component_engineer", "Semiconductors"), User("p", "planner", "ALL"),
+                  User("l", "plant_lead", "NRG"))
+    if case.endswith("E09"):
+        return ("Can the LM1117MPX-5.0 replace the NCP1117ST50T3G on the UNO board ASM-11000?",
+                [_res(es, "search_parts", query="LM1117MPX-5.0"), _res(es, "search_parts", query="NCP1117ST50T3G"),
+                 _res(es, "alternates", primary="IC-1003", parent="ASM-11000")])
+    if case.endswith("E11"):
+        return ("Can CC0603KRX7R9BB104 be used instead of GRM188R71H104KA93D on the UNO?",
+                [_res(pl, "search_parts", query="GRM188R71H104KA93D"), _res(pl, "alternates", primary="CA-1001")])
+    if case.endswith("E19"):
+        return ("Available stock of the 47 uF capacitor CA-1004 at NRG on 2027-03-15, and why were lots excluded?",
+                [_res(ln, "inventory", part="CA-1004", plant="NRG", date="2027-03-15")])
+    if case.endswith("E01"):
+        return ("How many BRD-UNO3 can North Ridge build on 2027-03-15 using stock, open POs and approved substitutes?",
+                [_res(pl, "max_buildable", product="BRD-UNO3", plant="NRG", date="2027-03-15")])
+    if case.endswith("E16"):
+        return ("Shortage for 120 PRN-MK3S at Bay Haven on 2027-03-20 without open POs",
+                [_res(pl, "shortage_simulation", product="PRN-MK3S", qty=120, plant="BHV", date="2027-03-20")])
+    return ("How much RP2040 stock is available at North Ridge on 2027-03-15?",
+            [_res(ln, "search_parts", query="RP2040"), _res(ln, "inventory", part="MC-1003", plant="NRG", date="2027-03-15")])
+
+
+@pytest.mark.parametrize("case", sorted(_FX["wrong"]))
+def test_grounding_flags_historical_wrong_answers(case):
+    q, results = _ctx(case)
+    assert G.check(_FX["wrong"][case], q, results), case
+
+
+@pytest.mark.parametrize("case", sorted(_FX["right"]))
+def test_grounding_accepts_historical_right_answers(case):
+    q, results = _ctx(case)
+    assert G.check(_FX["right"][case], q, results) == [], case
+
+
+def test_grounded_answer_gets_warning_and_facts(users, state_dir, pn):
+    mock = MockLLM([tool("alternates", {"primary": "IC-1003", "parent": "ASM-11000"}),
+                    text("IC-1007 can replace IC-1003. Its voltage rating is 5 V, below the required 5 V.")])
+    conv = A.Conversation(users["eng_semis"], chat=mock)
+    ans = conv.ask("Can IC-1007 replace IC-1003 on ASM-11000?")
+    assert "Grounding check" in ans and conv.last_stats["status"] == "ok"
+    kinds = " | ".join(conv.last_grounding)
+    assert "IC-1007 can be used" in kinds and "15.0 < 20.0" in kinds and "numbers not found" in kinds
+    assert "usable IC-1006 (SUB-0008)" in conv.last_facts and "15.0 < 20.0" in conv.last_facts
+
+
+# ---------------------------------------------------------------- reliability and budgets (audit PP-08, PP-09)
+def _rows(state_dir):
+    return [json.loads(x) for x in (state_dir / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+
+
+def test_tool_error_and_empty_result_give_neutral_answers(users, state_dir, monkeypatch):
+    for out, expect, status in (('{"error": "synthetic read failed"}', "lookup failed", "tool_error"),
+                                ("[]", "No matching records", "empty"),
+                                ('{"query": "x", "matches": [], "count": 0}', "No matching records", "empty")):
+        monkeypatch.setattr(T, "call", lambda *a, _o=out, **k: _o)
+        conv = A.Conversation(users["planner"], chat=MockLLM([tool("search_parts", {"query": "x"}),
+                                                                text("The catalog confirms there are 2 matches.")]))
+        ans = conv.ask("Find a matching part.")
+        assert expect in ans and "2 matches" not in ans and conv.last_stats["status"] == status
+
+
+def test_provider_failure_rolls_back_and_audits(users, state_dir):
+    def boom(*a, **k):
+        raise TimeoutError("synthetic transport deadline")
+    conv = A.Conversation(users["planner"], chat=MockLLM([tool("part_info", {"part": "BRD-UNO3"}), text("ok"), boom]))
+    conv.ask("first question")
+    before = list(conv.messages)
+    ans = conv.ask("second question")
+    assert "provider failed (TimeoutError)" in ans and conv.messages == before
+    assert conv.last_stats["tool_calls"] == 0 and conv.last_stats["status"] == "provider_error" and conv.last_tools == []
+    last = _rows(state_dir)[-1]
+    assert last["status"] == "provider_error" and "synthetic transport deadline" not in json.dumps(last)
+
+
+def test_malformed_envelope_is_a_provider_error(users, state_dir):
+    conv = A.Conversation(users["planner"], chat=MockLLM([lambda _: llm.from_openai_response({"choices": []})["content"]]))
+    assert "ProviderError" in conv.ask("q") and _rows(state_dir)[-1]["status"] == "provider_error"
+    bad = A.Conversation(users["planner"], chat=lambda *a, **k: {"content": "not a list"})
+    assert "ProviderError" in bad.ask("q")
+
+
+def test_repeated_calls_are_cached_and_tool_budget_enforced(users, state_dir, monkeypatch):
+    dispatched = []
+    real = T.call
+    monkeypatch.setattr(T, "call", lambda u, n, a: dispatched.append(n) or real(u, n, a))
+    conv = A.Conversation(users["planner"], chat=MockLLM([tool("part_info", {"part": "BRD-UNO3"}, f"t{i}") * 3
+                                                           for i in range(10)]))
+    conv.ask("loop")
+    assert len(dispatched) == 1 and conv.last_stats["tool_calls"] == 1
+    monkeypatch.setenv("PARTPILOT_MAX_TOOL_CALLS", "2")
+    dispatched.clear()
+    turns = [[{"type": "tool_use", "id": f"x{i}", "name": "part_info", "input": {"part": p}}]
+             for i, p in enumerate(["BRD-UNO3", "BRD-PICO", "PRN-MK3S", "BRD-PICOH"])]
+    conv = A.Conversation(users["planner"], chat=MockLLM(turns))
+    ans = conv.ask("many parts")
+    assert len(dispatched) == 2 and "tool-call budget" in ans and conv.last_stats["status"] == "budget_tools"
+
+
+def test_time_and_token_budgets(users, state_dir, monkeypatch):
+    monkeypatch.setenv("PARTPILOT_TURN_SECONDS", "0")
+    conv = A.Conversation(users["planner"], chat=MockLLM([text("never called")]))
+    assert "time budget" in conv.ask("q") and conv.last_stats["status"] == "budget_time"
+    monkeypatch.setenv("PARTPILOT_TURN_SECONDS", "300")
+    monkeypatch.setenv("PARTPILOT_MAX_INPUT_TOKENS", "150")
+    conv = A.Conversation(users["planner"], chat=MockLLM([tool("part_info", {"part": "BRD-UNO3"}, f"t{i}") for i in range(5)]))
+    assert "token budget" in conv.ask("q") and conv.last_stats["status"] == "budget_tokens"
+
+
+def test_unknown_hosted_price_is_none_not_zero():
+    assert llm.cost_usd("llama-3.3-70b-versatile", 1000, 1000, "groq") is None
+    assert llm.cost_usd("qwen2.5:7b", 1000, 1000, "ollama") == 0.0
+    assert llm.cost_usd("claude-haiku-5-5", 1_000_000, 0, "anthropic") == 1.0
+
+
+# ---------------------------------------------------------------- data flow and retention (audit PP-12)
+def test_audit_is_metadata_only_by_default_and_trimmed(users, state_dir, monkeypatch):
+    conv = A.Conversation(users["planner"], chat=MockLLM([tool("part_info", {"part": "BRD-UNO3"}), text("BRD-UNO3 is a board.")]))
+    conv.ask("secret question text")
+    row = _rows(state_dir)[-1]
+    assert "question" not in row and row["question_chars"] == len("secret question text")
+    assert row["tools"][0]["arg_keys"] == ["part"] and "args" not in row["tools"][0]
+    monkeypatch.setenv("PARTPILOT_AUDIT_RAW", "1")
+    conv.ask("raw question")
+    assert _rows(state_dir)[-1]["question"] == "raw question"
+    monkeypatch.setenv("PARTPILOT_AUDIT_MAX_ROWS", "3")
+    for _ in range(5):
+        A.audit({"x": 1})
+    assert len(_rows(state_dir)) == 3
+
+
+def test_hosted_payload_carries_no_remark(users, state_dir, monkeypatch):
+    bodies = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def json(self):
+            if len(bodies) == 1:
+                return {"content": [{"type": "tool_use", "id": "a", "name": "alternates", "input": {"primary": "CA-1001"}}],
+                        "usage": {"input_tokens": 1, "output_tokens": 1}}
+            return {"content": [{"type": "text", "text": "CA-1010 is usable."}], "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+    def fake_post(url, headers, json, timeout):
+        bodies.append(json)
+        return R(json)
+    monkeypatch.setenv("PARTPILOT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("PARTPILOT_API_KEY", "test-key-not-real")
+    monkeypatch.setattr(llm.httpx, "post", fake_post)
+    conv = A.Conversation(users["eng_passives"], model="claude-haiku-5-5")
+    conv.ask("Which substitutes are usable for CA-1001?")
+    sent = json.dumps(bodies)
+    assert "NOTE TO THE ASSISTANT" not in sent and "Remark" not in sent
+    assert '\\"usable\\"' in sent                         # filtered tool JSON is what reaches the hosted model

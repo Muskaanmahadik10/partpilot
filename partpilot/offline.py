@@ -23,7 +23,7 @@ STOP = {"BOARD", "BOARDS", "UNITS", "PRINTER", "PRINTERS", "STOCK", "PLANT", "PR
 
 def _run(user, calls, name, args):
     res = T.run(user, name, args)
-    calls.append({"tool": name, "args": args, "denied": "permission_denied" in res})
+    calls.append({"tool": name, "args": args, "denied": "permission_denied" in res, "_result": res})
     return res
 
 

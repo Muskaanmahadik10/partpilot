@@ -104,17 +104,28 @@ def sidebar(user):
     return page
 
 
+def _stats_line(s):
+    cost = "unknown" if s.get("cost_usd") is None else f"${s['cost_usd']}"
+    return (f"{s['in_tokens']} in / {s['out_tokens']} out tokens · {s['seconds']} s · est. API cost {cost} · "
+            f"status {s.get('status', '-')}")
+
+
 def ask_page(user):
     st.subheader("Ask PartPilot")
-    st.caption("Every number comes from permission-checked tools; the model only picks tools and writes the answer.")
+    st.caption("Stock, shortage, capacity and substitute numbers are calculated by deterministic, permission-checked "
+               "tools. A language model writes the wording and can still get it wrong, so each answer also shows the "
+               "verified tool facts and a grounding check.")
     hist = st.session_state.history
     for h in hist:
         with st.chat_message(h["role"]):
             st.markdown(h["text"])
+            if h.get("facts"):
+                st.info("**Verified tool facts** (straight from the tool results, no model involved)\n\n" + h["facts"])
             if h.get("tools") is not None:
                 with st.expander(f"Basis: {len(h['tools'])} tool call(s) · {h['stats']}"):
                     for t in h["tools"]:
-                        st.code(f"{t['tool']}({t['args']})" + ("   -> DENIED" if t.get("denied") else ""), language="text")
+                        st.code(f"{t['tool']}({t['args']})  -> {t.get('status', '')}" + ("  (cached)" if t.get("cached") else ""),
+                                language="text")
     q = st.chat_input("Ask about BOMs, stock, POs, substitutes, shortages ...")
     if not hist and EXAMPLES.get(user.role):
         st.markdown("<div class='pp-muted'>Try one of these:</div>", unsafe_allow_html=True)
@@ -124,13 +135,10 @@ def ask_page(user):
     if q:
         conv = st.session_state.conv
         with st.spinner("Checking the data ..."):
-            try:
-                ans = conv.ask(q)
-            except Exception as e:  # provider down etc. - shown, never hidden
-                ans = f"The LLM provider failed: {type(e).__name__}: {e}"
-        s = conv.last_stats
-        stats = f"{s['in_tokens']} in / {s['out_tokens']} out tokens · {s['seconds']} s · est. ${s['cost_usd']}"
-        hist += [{"role": "user", "text": q}, {"role": "assistant", "text": ans, "tools": conv.last_tools, "stats": stats}]
+            ans = conv.ask(q)  # never raises: provider failures come back as a message with status provider_error
+        hist += [{"role": "user", "text": q},
+                 {"role": "assistant", "text": ans, "tools": conv.last_tools, "facts": conv.last_facts,
+                  "stats": _stats_line(conv.last_stats)}]
         st.rerun()
 
 
