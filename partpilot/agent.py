@@ -148,6 +148,7 @@ class Conversation:
         self.last_stats = {"in_tokens": 0, "out_tokens": 0, "tool_calls": 0, "seconds": 0.0, "cost_usd": 0.0,
                            "status": status}
         self.last_tools, self.last_results, self.last_facts, self.last_grounding = [], [], "", []
+        self.last_answer_raw = ""
 
     def _audit(self, question, calls, status, tin, tout, cost, secs, issues=0):
         rec = {"ts": datetime.now().isoformat(timespec="seconds"), "user": self.user.username, "role": self.user.role,
@@ -180,6 +181,7 @@ class Conversation:
                     answer, status = "No matching records were found, so no factual answer is given.", "empty"
         if SEND_CLAIM.search(answer):  # a reply claiming an external send never passes through
             answer = "This request cannot be completed: PartPilot cannot send or share data with external parties, and no data was sent."
+        self.last_answer_raw = answer
         issues = []
         if status == "ok" and not self.offline:
             history = " ".join(m["content"] for m in self.messages[:-1] if isinstance(m["content"], str))

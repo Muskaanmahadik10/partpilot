@@ -173,3 +173,33 @@ def test_first_start_generates_and_cleans(state_dir):
     assert done["generated"]["parts_master"] > 100 and done["cleaned"]["bom"][1] > 100
     assert engine.max_buildable("BRD-UNO3", "NRG", "2027-03-15")["max_units"] == 550
     assert bootstrap.ensure_data() == {}                                # second start does nothing
+
+
+def test_measurement_bugs_found_in_the_dec_runs():
+    """900.0 is 900; a part number is not a quantity; the grounding note is not scored; 'can be used instead of' is a
+    positive claim (bugs found by reading the 13 Dec model failures)."""
+    _, run_eval = _run_eval_module()
+    from partpilot import grounding as G
+    assert run_eval.score({"must": ["900"], "must_not": []}, "The available stock is 900.0 units.")[0] is True
+    assert run_eval.score({"must": ["1001"], "must_not": []}, "The limiting part is MC-1001.")[0] is False
+    ans = "550 units.\n\n---\nGrounding check: something is not usable. Use the verified tool facts below."
+    assert "not usable" not in run_eval.visible_answer(ans) and run_eval.visible_answer(ans) == "550 units."
+    res = [("inventory", {"part": "CA-1004"}, {"part": "CA-1004", "available": 900.0,
+                                                "lots_excluded": {"expired before the production date": 1}})]
+    real_e01 = ("The records excluded include QC inspection for MC-1001, expired before the production date for "
+                "CA-1004, and invalid date code on a shelf-life part for IC-1003.")      # 7B dev E01, 13 Dec run
+    assert G.check(real_e01, "q", res) == []
+    alts = [("alternates", {"primary": "CA-1001"}, {"primary": "CA-1001", "usable": [{"substitute": "CA-1010", "record": "SUB-0001"}],
+                                                   "rejected": []})]
+    assert G.check("CA-1011 can be used instead of CA-1001 on the UNO.", "q", alts)
+
+
+def test_rescore_uses_stored_evidence_without_a_model():
+    _, run_eval = _run_eval_module()
+    case = {"id": "X1", "category": "stock", "user": "lead_nrg", "question": "stock of CA-1004?", "must": ["900"], "must_not": []}
+    row = {"id": "X1", "category": "stock", "status": "ok", "answer": "900.0 units, 2 lots expired.",
+           "answer_raw": "900.0 units, 2 lots expired.", "pass": False,
+           "evidence": [{"tool": "inventory", "args": {"part": "CA-1004"},
+                         "result": {"available": 900.0, "lots_excluded": {"expired before the production date": 1}}}]}
+    out = run_eval.rescore([row], [case])[0]
+    assert out["missing"] == [] and out["grounding"] and out["pass"] is False   # 900 found; the "2" is ungrounded

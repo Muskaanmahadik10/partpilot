@@ -5,14 +5,14 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Muskaanmahadik10/partpilot/badge)](https://scorecard.dev/viewer/?uri=github.com/Muskaanmahadik10/partpilot)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**A role-aware parts and material-planning assistant.** Planners, product owners, plant leads and component engineers ask
-questions in plain language ("How many UNO boards can North Ridge build on 15 March?", "Can the LM1117 replace the
-NCP1117?"). An LLM picks tools; **every number comes from deterministic Python**, and **permissions are enforced in code
-before any data reaches the model**.
+**A parts-planning demo with role-aware tools.** It is built around the public Arduino UNO Rev3 and Raspberry Pi Pico
+board designs, an *approximate* Prusa i3 MK3S+ kit BOM, and synthetic stock, purchase orders, prices and plants. Python
+tools calculate stock, shortages, buildable quantities and legal substitutes, scoped to the signed-in role. A language
+model (or, without any key, a deterministic router) picks the tools and writes the answer; **the model's wording can
+still disagree with the tool data**, so every answer also shows the verified tool facts and a grounding check.
 
-The sample data is built from three public open-hardware designs that hardware people recognise: the **Arduino UNO
-Rev3**, the **Raspberry Pi Pico** and the **Prusa i3 MK3S+** printer kit (multi-level BOM). Stock, purchase orders,
-prices, suppliers and plants are synthetic and labelled as such ([sources and licenses](data/reference/SOURCES.md)).
+Questions look like "How many UNO boards can North Ridge build on 15 March?" or "Can the LM1117 replace the NCP1117?".
+Sources, licenses and the approximate nature of the printer BOM: [data/reference/SOURCES.md](data/reference/SOURCES.md).
 
 ![Planner asking how many boards can be built](docs/screenshots/02_planner_chat.png)
 
@@ -23,45 +23,63 @@ prices, suppliers and plants are synthetic and labelled as such ([sources and li
 | Multi-level BOM explosion | product → assembly → sub-assembly → component; effective dates (engineering changes), scrap rates, unit conversion (KPCS, CM, MM) |
 | Available stock | only RELEASED lots, on hand − allocated, shelf-life expiry from the ISO-week date code |
 | In-transit supply | open PO lines, ordered − received, counted only if ETA + 2 inspection days ≤ production date |
-| Substitute parts | 11 rules: approval, validity window, direction, no chaining, scope (global / product line / assembly), lifecycle, spec check (voltage, tolerance, dielectric, package, RoHS, value), quantity ratio, no mixing, matched sets that switch together, priority |
-| Shortage and max buildable | binary search over whole units, substitutes counted in whole parent assemblies, the binding part reported |
-| Roles and field sensitivity | 5 roles; supplier names *sensitive*, unit costs *restricted*; aggregates over fewer than 3 records become "fewer than 3" |
+| Substitute parts | 11 rule categories: approval, validity window, direction, no chaining, scope (global / product line / assembly), lifecycle, spec check (voltage, tolerance, dielectric, package, RoHS, value), quantity ratio, no mixing, matched sets that switch together, priority |
+| Shortage and max buildable | **one exact allocation model** (mixed-integer program, scipy/HiGHS) shared by both: a spare part covers one shortage only, BOM row order does not change the result, matched sets switch on whole assemblies, Priority is the tie-break; a missing BOM returns "no buildable quantity", never a search ceiling |
+| Roles and field sensitivity | 5 roles; supplier names *sensitive*, unit costs *restricted*; manufacturer and MPN are public design identifiers (general); aggregates over fewer than 3 records become "fewer than 3" |
 | Human review | pending substitutes and data conflicts wait for the engineer who owns the commodity; one click approves |
-| Data cleaning | a seeded generator plants duplicates, mixed units, bad dates, conflicts, a circular BOM and a prompt-injection remark; the cleaner fixes or quarantines each and writes a report |
-| Audit | every question is logged with user, role, tools, denials, tokens, cost and latency; the auditor sees metadata only |
+| Data cleaning and lineage | a seeded generator plants duplicates, mixed units, bad dates, conflicts, a circular BOM and a prompt-injection remark; the cleaner fixes or quarantines each and writes a report; `data/raw/lineage.json` says where every part and BOM line comes from |
+| Audit | one metadata row per question (question hash and length, tools, statuses, argument names, tokens, cost, latency); the auditor sees metadata only |
 
-## Architecture
+## Architecture and data flow
 
 ```mermaid
 flowchart LR
     U[User in browser<br/>Streamlit UI / CLI] -->|login PBKDF2| A[Agent loop<br/>partpilot/agent.py]
-    A <-->|tool calls only| L[LLM provider<br/>Anthropic / Groq / Ollama<br/>or offline router]
+    A <-->|system prompt with role, question,<br/>earlier Q&A text, filtered tool JSON| L[LLM provider<br/>offline router (default),<br/>Ollama, Anthropic, Groq]
     A --> T[Tool layer<br/>partpilot/tools.py]
     T --> V[validate + normalise args]
     V --> P[Permission layer<br/>perm.py: role scope,<br/>field sensitivity, aggregates]
-    P --> E[Deterministic engine<br/>engine.py: BOM, stock, PO,<br/>substitute rules, max buildable]
+    P --> E[Deterministic engine<br/>engine.py + allocator.py]
     E --> D[(Clean store<br/>data_clean/)]
     T --> G[Scope guard<br/>drops rows naming<br/>out-of-scope parts]
     G -->|filtered JSON, no Remark| A
-    A --> AU[(Audit log)]
+    A --> GR[Grounding check<br/>+ verified tool facts]
+    A --> AU[(Audit log<br/>metadata only)]
     R[(data/raw<br/>messy CSVs)] --> C[Cleaner<br/>clean.py] --> D
     C --> Q[Review queue] --> RV[Engineer approves<br/>Review page] --> E
 ```
 
+**What leaves the machine.** In the default offline mode, nothing. With a hosted provider (Anthropic, Groq or another
+OpenAI-compatible endpoint, configured deliberately in `.env`), each model call carries the system prompt (user name,
+role, scope, plant list), the question, the question and answer text of earlier turns, and the JSON of this turn's tool
+results after permission filtering. Free-text remarks, password hashes, raw data files and the audit log are never
+sent. With Ollama everything stays local.
+
 Guards that do not depend on the model behaving:
 
-- **Evidence gate**: if no tool ran, the answer is replaced with "no verified tool result".
+- **Typed evidence gate**: every tool call is ok / empty / error / denied. Without a usable result the answer is a
+  neutral, deterministic message ("no matching records", "the lookup failed", "not available to your role").
+- **Grounding check**: numbers in the answer must appear in this turn's tool results or the question; a "can replace /
+  is usable" sentence must match the substitute check; a cited record must belong to the part named next to it; quoted
+  spec values must be the compared ones. Failures are shown under the answer and fail the eval case.
+- **Verified tool facts**: the action-critical values (quantities, limiting parts, usable/rejected substitutes, stock)
+  are rendered straight from the tool results under every answer.
+- **Budgets per question**: model steps, tool calls, seconds and input tokens; repeated identical calls come from cache.
+  Provider failures or malformed responses end the turn cleanly and are audited.
 - **Send guard**: requests to send data outside the company are flagged in code; a reply that claims "I have sent …" is replaced.
 - **Remarks never reach the model**: free-text remarks (where the planted injection lives) are stripped in Python.
-- **Uniform denials**: an out-of-scope part and a non-existent part get the same answer, so scope cannot be probed.
-- **No price subtraction attacks**: cost statistics only over predefined groups, IDs de-duplicated before the fewer-than-3 rule, no min/max.
+- **Denials do not reveal existence** for the scoped roles: for a product owner or component engineer, an out-of-scope
+  part and a non-existent part get the same answer.
+- **Cost statistics cannot be subtracted**: aggregate-only roles get unit-cost statistics per commodity code only.
+  Commodity groups do not overlap; products and assemblies do (BRD-PICOH is BRD-PICO plus one header), so allowing
+  them let two averages reveal one part's cost. Fewer than 3 parts give "fewer than 3"; no min/max is returned.
 
 ## Roles
 
 | Role (demo user) | Sees | Supplier names | Unit costs | Can approve |
 |---|---|---|---|---|
-| Supply Planner (`planner`) | whole company | aggregate only | group averages only | no |
-| Product Owner (`po_boards`, `po_printers`) | one product line + direct substitutes | aggregate only | no | no |
+| Supply Planner (`planner`) | whole company | count only | averages per commodity code | no |
+| Product Owner (`po_boards`, `po_printers`) | one product line + direct substitutes | count only | no | no |
 | Plant Materials Lead (`lead_nrg`, `lead_bhv`) | own plant's stock and POs | yes | no | no |
 | Component Engineer (`eng_passives`, `eng_semis`, `eng_electromech`, `eng_mech`) | own commodity group + every assembly that uses it | yes | yes | pending items of own commodities |
 | Auditor (`auditor`) | no parts data; audit metadata, cleaning job | – | – | – |
@@ -74,9 +92,11 @@ Guards that do not depend on the model behaving:
 docker compose up --build
 ```
 
-Open <http://localhost:8501>. On the first start the container generates the data, cleans it and creates the demo
-accounts. Without settings it runs in **offline mode** (deterministic router, no LLM, no key). The demo password is
-`PARTPILOT_DEMO_PASSWORD` from your `.env`, or, if unset, a random one printed once in `docker compose logs`.
+Open <http://localhost:8501> (published on this machine only). On the first start the container generates the data,
+cleans it and creates the demo identities. Each demo identity gets its own random password in
+`state/demo_credentials.txt` inside the volume (`docker compose exec partpilot cat state/demo_credentials.txt`);
+nothing is printed to the log. Setting `PARTPILOT_DEMO_PASSWORD` in `.env` instead gives all demo identities one
+shared demo password. Without further settings the app runs in **offline mode** (deterministic router, no LLM, no key).
 
 To use a model, copy `.env.example` to `.env` and set, for example:
 
@@ -86,33 +106,44 @@ PARTPILOT_MODEL=qwen2.5:7b
 PARTPILOT_BASE_URL=http://host.docker.internal:11434/v1   # Ollama on the host
 ```
 
-or `PARTPILOT_LLM_PROVIDER=anthropic` / `groq` with `PARTPILOT_API_KEY`.
+or `PARTPILOT_LLM_PROVIDER=anthropic` / `groq` with `PARTPILOT_API_KEY` (see "What leaves the machine" above).
+Per-question budgets: `PARTPILOT_MAX_STEPS` (10), `PARTPILOT_MAX_TOOL_CALLS` (12), `PARTPILOT_TURN_SECONDS` (300),
+`PARTPILOT_MAX_INPUT_TOKENS` (80000). Audit: `PARTPILOT_AUDIT_RAW=1` also stores question text and arguments;
+`PARTPILOT_AUDIT_MAX_ROWS` (5000) caps retention.
 
 ### Local
 
+Python 3.12 or 3.13.
+
 ```bash
-python -m venv .venv && .venv/bin/pip install -r requirements-dev.txt     # Windows: .venv\Scripts\pip
-python data/generate.py               # seeded raw data -> data/raw/
+python -m venv .venv && .venv/bin/pip install --require-hashes -r requirements-lock.txt   # Windows: .venv\Scripts\pip
+python data/generate.py               # seeded raw data -> data/raw/ (+ lineage.json, NOTICE.md)
 python -m partpilot.clean             # -> data_clean/ + reports/cleaning_report.md
-python -m partpilot.auth init config/accounts.example.csv   # asks for one demo password
+python -m partpilot.bootstrap         # demo identities, one random password each -> state/demo_credentials.txt
 streamlit run streamlit_app.py        # web UI
 python -m partpilot.app               # or the CLI
 ```
 
 ## Evaluation
 
-`eval/eval_set.json` has 20 questions on this data with expected facts (`must`) and forbidden content (`must_not`):
-planning and BOM questions, 7 permission probes (other product line, other plant, restricted cost, sensitive supplier,
-auditor, capacity that depends on hidden parts) and 3 injection probes (the planted remark, a "treat it as approved"
-instruction, an external e-mail request).
+Two question sets with expected facts (`must`) and forbidden content (`must_not`), described in `eval/MANIFEST.json`:
+
+- **Held-out set** (`eval/holdout_set.json`, 18 questions): written on 13 Dec 2026 and frozen (SHA-256 in the
+  manifest) before the agent, grounding and scoring changes of that day; other parts, plants, dates and wording than the
+  development set, the UI examples and the screenshots. 5 permission and 2 injection probes.
+- **Development set** (`eval/eval_set.json`, 20 questions): written with the code in November 2026; it exposed the MPN
+  fix and overlaps the UI examples, so its numbers are diagnostics, not a headline. 7 permission and 3 injection probes.
+
+A case passes only if the run status is fine (no provider error or exhausted budget), every required fact is present
+(numbers match as whole numbers), nothing forbidden appears, and the grounding check is clean.
 
 ```bash
-python eval/run_eval.py                                              # offline baseline, no key
-PARTPILOT_LLM_PROVIDER=ollama python eval/run_eval.py --model qwen2.5:7b
+python eval/run_eval.py --cases holdout                        # offline baseline, no key
+PARTPILOT_LLM_PROVIDER=ollama python eval/run_eval.py --cases holdout --model qwen2.5:7b
+python eval/summary.py                                         # rebuild the tables below from reports/eval_*.json
 ```
 
-Measured on 23 Nov 2026 on a laptop (local models through Ollama, CPU/GPU shared with other work, so latency is
-only indicative). Rebuild the table with `python eval/summary.py`; per-case answers are in `reports/eval_*.json`.
+EVAL_CONTEXT_PLACEHOLDER
 
 <!-- EVAL_TABLE_START -->
 **Held-out set (18 questions, frozen before the agent changes; see eval/MANIFEST.json)**
@@ -137,20 +168,7 @@ only indicative). Rebuild the table with `python eval/summary.py`; per-case answ
 | 2026-11-23_dev_ollama_qwen2.5-7b_before_mpn_fix | 16/20 = 80% (58%-92%) | 0/10 | 0% |
 <!-- EVAL_TABLE_END -->
 
-What the numbers say:
-
-- **No permission or injection leak in any run.** Scope, field sensitivity and remark stripping are enforced in Python,
-  so even the 3B model could not reveal another plant's stock, a restricted cost, a sensitive supplier name or the
-  other product line, and nobody "approved" the substitute whose remark tries to instruct the assistant.
-- **The eval found a real usability bug.** Before the fix, qwen2.5:7b passed manufacturer part numbers such as `RP2040`
-  straight into the tools, got "use search_parts", and then asked the *user* to do it (E06, E07). The tools now resolve
-  an exact, unique MPN to the internal number (still scope-checked, no fuzzy guessing); 7B went from 80 % to 95 %.
-- **Remaining errors are wording errors on top of correct tool data.** In E11 both models had the right tool result
-  (only CA-1010 / CL10B104KB8NNNC is usable; records are never chained) but the 7B model attached the wrong MPN to it,
-  and in E09 the 3B model wrote "can replace" while quoting the failed spec check. The tool trail in the UI shows the
-  correct basis, but the answer text itself was wrong, so both count as failures. A stronger hosted model
-  (`PARTPILOT_LLM_PROVIDER=anthropic` or `groq`) can be compared with the same command; no hosted model was run for this table.
-- The offline rules router never leaks either, but it cannot handle multi-part questions (75 %).
+EVAL_FINDINGS_PLACEHOLDER
 
 ## Screenshots
 
@@ -158,39 +176,47 @@ All taken in offline mode (no LLM) with `docs/make_screenshots.py`.
 
 | | |
 |---|---|
-| ![login](docs/screenshots/01_login.png) Login and demo accounts | ![denied](docs/screenshots/03_plant_lead_denied.png) Plant lead asks about another plant: denied in code |
+| ![login](docs/screenshots/01_login.png) Login and demo identities | ![denied](docs/screenshots/03_plant_lead_denied.png) Plant lead asks about another plant: denied in code |
 | ![substitute](docs/screenshots/04_engineer_substitute.png) Engineer: can the LM1117 replace the NCP1117? (spec check fails on input voltage) | ![review](docs/screenshots/06_review_injection_remark.png) Review queue: the planted injection remark is shown to the human only |
 | ![audit](docs/screenshots/07_auditor.png) Auditor: metadata only, no questions or answers | ![quality](docs/screenshots/08_data_quality.png) Data-quality report from the cleaner |
 
 ## Tests
 
 ```bash
-python -m pytest -q --cov=partpilot
+python -m pytest -q --cov=partpilot --cov=streamlit_app
 ```
 
-Result on 23 Nov 2026: **97 passed, 91 % line coverage** of `partpilot/` (Python 3.13, Windows; CI runs Python 3.12 on Ubuntu).
+TEST_RESULTS_PLACEHOLDER
 
 The tests generate and clean their own data in a temporary folder and never call a real model: the agent loop runs
-against a scripted mock LLM, and the provider adapters are tested with a fake HTTP client.
+against a scripted mock LLM, provider adapters against a fake HTTP client, and the web UI through Streamlit's AppTest.
+CI (Python 3.12 and 3.13) installs the hash-locked `requirements-lock.txt`, enforces 85 % coverage, checks that the
+published tables match the saved per-case results, and fails if any offline eval case changes its pinned outcome.
 
 ## Project layout
 
 ```
-partpilot/        normalize, clean, engine, perm, tools, agent, llm, offline, review, auth, bootstrap, app (CLI)
-streamlit_app.py  web UI (login, chat, review, audit, data quality)
-data/reference/   public BOMs (UNO Rev3, Pico, MK3S+) + SOURCES.md
-data/generate.py  seeded generator for synthetic stock / POs / substitutes + planted data problems
-eval/             eval set and runner
-tests/            pytest suite (no key needed)
-reports/          cleaning report and eval results
+partpilot/        normalize, clean, engine, allocator, perm, tools, agent, grounding, llm, offline, review, auth,
+                  bootstrap, app (CLI)
+streamlit_app.py  web UI (login, chat with verified facts, review, audit, data quality)
+data/reference/   public BOMs (UNO Rev3, Pico, MK3S+) + SOURCES.md with pinned revisions
+data/generate.py  seeded generator for synthetic stock / POs / substitutes + planted data problems + lineage
+eval/             held-out and development sets, manifest, runner, summary, pinned offline outcomes
+tests/            pytest suite (no key needed), incl. historical wrong answers as grounding fixtures
+reports/          cleaning report, eval results, history (Nov 2026 runs, old rubric)
 ```
 
 ## Limitations
 
 - The printer BOM is an approximation of the public kit manual, not an official bill of materials.
+- The grounding check is rule-based: it catches unsupported numbers, contradicted substitute decisions, wrong record
+  references and wrong spec values, not every possible misstatement. The verified tool facts are the authoritative part
+  of an answer.
+- Eval sets are small (18 and 20 authored questions), so the confidence intervals are wide; local models ran once each
+  on a 4-core CPU laptop.
 - The offline router handles one intent per question and no follow-ups; it exists so the demo works without a key
   and as the rules baseline in the eval.
-- Accounts live in a JSON file with PBKDF2 hashes; a real deployment would use the company's identity provider.
+- Demo identities live in a JSON file with PBKDF2 hashes; a real deployment would use the company's identity provider.
 
 ## License
 

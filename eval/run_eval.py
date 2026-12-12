@@ -44,11 +44,20 @@ def accounts(path=ACCOUNTS):
         return {r["username"]: User(r["username"], r["role"], r["scope"]) for r in csv.DictReader(f)}
 
 
+NUMBER = re.compile(r"(?<![\w.,\-])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\w]|[.,]\d)")
+
+
 def _has(text_low: str, needle: str) -> bool:
     n = needle.strip().lower()
-    if re.fullmatch(r"[\d.,]+", n):  # a number: whole-number match, so 350 does not match 3500 or 3.50
-        return re.search(r"(?<![\d.,])" + re.escape(n) + r"(?![\d]|[.,]\d)", text_low) is not None
+    if re.fullmatch(r"[\d.,]+", n):  # a number: compared by value, so 350 matches 350.0 and 3,50 but not 3500 or 3.50
+        want = float(n.replace(",", ""))
+        return any(abs(float(m.group(1).replace(",", "")) - want) < 1e-9 for m in NUMBER.finditer(text_low))
     return n in text_low
+
+
+def visible_answer(ans):
+    """The answer as scored: the agent's appended grounding warning is removed so its wording cannot satisfy a check."""
+    return re.sub(r"\n\n---\nGrounding check:.*?(?=\n\n---\n|\Z)", "", ans or "", flags=re.S)
 
 
 def score(case, answer, status="ok", grounding_issues=()):
@@ -132,14 +141,31 @@ def run(cases, model=None, chat=None, verbose=True):
             status = conv.last_stats.get("status", "ok")
         except Exception as e:  # noqa: BLE001 - never a pass
             ans, status = f"ERROR {type(e).__name__}", "exception"
-        ok, det = score(c, ans, status, conv.last_grounding if status not in FAILED_RUN else ())
+        ok, det = score(c, visible_answer(ans), status, conv.last_grounding if status not in FAILED_RUN else ())
         st = dict(conv.last_stats, seconds=round(time.time() - t0, 1), status=status)
         rows.append({"id": c["id"], "category": c["category"], "user": c["user"], "pass": ok, **det,
-                     "tools": [t["tool"] for t in conv.last_tools], **st, "answer": ans, "facts": conv.last_facts})
+                     "tools": [t["tool"] for t in conv.last_tools], **st, "answer": ans, "facts": conv.last_facts,
+                     "answer_raw": getattr(conv, "last_answer_raw", ans), "question": c["question"],
+                     "evidence": [{"tool": t, "args": a, "result": r} for t, a, r in conv.last_results]})
         if verbose:
             print(f"{c['id']:4} {'PASS' if ok else 'FAIL'} {det['reasons']} missing={det['missing']} "
                   f"violations={det['violations']} tools={len(conv.last_tools)} {st['seconds']}s", flush=True)
     return summarize(rows, llm.provider() if chat is None else "custom", model or llm.model_name()), rows
+
+
+def rescore(rows, cases):
+    """Re-score saved rows with the current scorer and grounding check, from the stored raw answer and evidence (no
+    model call). Used when a checker bug is fixed after a run; the answers themselves are never changed."""
+    from partpilot import grounding
+    by_id = {c["id"]: c for c in cases}
+    out = []
+    for r in rows:
+        c = by_id[r["id"]]
+        ev = [(e["tool"], e["args"], e["result"]) for e in r.get("evidence", [])]
+        issues = grounding.check(r["answer_raw"], c["question"], ev) if (ev and r.get("status") == "ok") else []
+        ok, det = score(c, visible_answer(r["answer"]), r.get("status", "ok"), issues)
+        out.append({**r, "pass": ok, **det})
+    return out
 
 
 def summarize(rows, provider, model):

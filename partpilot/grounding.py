@@ -24,13 +24,14 @@ from .normalize import PART_ANY, norm_partno, part_type_of
 UNIT = re.compile(r"\b(\d+(?:\.\d+)?)\s?(?:V|A|W|mA|mm|cm|m|uF|nF|pF|µF|μF|uH|MHz|kHz|pcs|PCS|units?|%)(?![A-Za-z0-9])", re.I)
 
 IDENT = re.compile(r"\b(?:SUB|SET|PO|L)-?\d+\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{4}/\d{2}/\d{2}\b|"
+                   r"\b(?:BRD|PRN)-[A-Z0-9]{3,6}\b|\b[A-Z]{2,3}-\d{4,6}\b|"
                    r"\b[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*\d[A-Za-z0-9\-./]*\b|\b\d+[A-Za-z][\w\-./]*\b", re.I)
 LISTNUM = re.compile(r"(?m)^\s*(?:[-*]\s*)?\**\d{1,2}[.)]\**\s")
 NUM = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\w])")
 POSITIVE = re.compile(r"\b(can replace|can be used|can substitute|is usable|are usable|is a usable|usable substitute|"
                       r"is approved|approved substitute|is a (?:legal|valid) substitute|is allowed)\b", re.I)
 NEGATION = re.compile(r"\b(not|cannot|can't|no|isn't|aren't|won't|unable|never|neither|nor|rejected|fails?|failed|"
-                      r"pending|instead of|only)\b", re.I)
+                      r"pending|only)\b", re.I)
 RECORD = re.compile(r"([A-Z]{2}-\d{4}|[A-Z0-9][A-Z0-9\-./]{4,})\s*\(\s*(?:record\s*)?(SUB-\d{4})", re.I)
 COMPARE = re.compile(r"(\w+?)(?:Rating|C)? lower or missing \(([\d.]+) < ([\d.]+)\)")
 ATTR_WORDS = {"Voltage": "voltage", "Current": "current", "TempMax": "temperature"}

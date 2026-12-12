@@ -1,5 +1,5 @@
 {
- "_note": "per-case offline outcomes; CI fails if any case flips. Regenerate deliberately when the router or data changes.",
+ "_note": "per-case offline outcomes; CI fails if any case flips. Regenerate deliberately when the router, data or scorer changes. 2026-12-13: H05 re-pinned to pass after the scorer fix that counts '70.0' as 70.",
  "dev": {
   "E01": true,
   "E02": true,
@@ -27,7 +27,7 @@
   "H02": true,
   "H03": true,
   "H04": false,
-  "H05": false,
+  "H05": true,
   "H06": true,
   "H07": true,
   "H08": true,
