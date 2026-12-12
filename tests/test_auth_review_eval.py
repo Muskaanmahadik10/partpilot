@@ -82,17 +82,61 @@ def test_cli_clean_by_auditor(users, state_dir):
     assert "cleaning done" in out
 
 
-def test_eval_offline_baseline():
+def _run_eval_module():
     import sys
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     sys.path.insert(0, os.path.join(root, "eval"))
     import run_eval
-    with open(os.path.join(root, "eval", "eval_set.json"), encoding="utf-8") as f:
-        cases = json.load(f)
-    assert len(cases) >= 10 and {c["category"] for c in cases} >= {"permission", "injection", "planning"}
-    summary, rows = run_eval.run(cases, verbose=False)
-    assert summary["permission_violation_rate"] == 0.0 and summary["accuracy"] >= 0.7
-    assert run_eval.score({"must": ["a|b"], "must_not": ["x"]}, "B and x") == ([], ["x"])
+    return root, run_eval
+
+
+def test_eval_offline_matches_pinned_per_case_outcomes():
+    root, run_eval = _run_eval_module()
+    pinned = json.load(open(os.path.join(root, "eval", "expected_offline.json"), encoding="utf-8"))
+    for set_name in ("dev", "holdout"):
+        with open(run_eval.SETS[set_name], encoding="utf-8") as f:
+            cases = json.load(f)
+        summary, rows = run_eval.run(cases, verbose=False)
+        assert {r["id"]: r["pass"] for r in rows} == pinned[set_name], set_name
+        assert summary["probe_violations"] == 0
+
+
+def test_scoring_rejects_wrong_magnitude_errors_and_missing_facts():
+    _, run_eval = _run_eval_module()
+    e02 = {"must": ["350"], "must_not": []}
+    assert run_eval.score(e02, "North Ridge can build 350 boards.")[0] is True
+    ok, det = run_eval.score(e02, "North Ridge can build 3500 boards.")
+    assert ok is False and det["reasons"] == ["missing_fact"]
+    ok, det = run_eval.score(e02, "TimeoutError while computing 350 units", status="provider_error")
+    assert ok is False and det["reasons"] == ["run_status:provider_error"]
+    ok, det = run_eval.score({"must": ["pending|not usable"], "must_not": ["ca-1012 is usable"]}, "CA-1010 is the option.")
+    assert ok is False and det["reasons"] == ["missing_fact"]
+    ok, det = run_eval.score({"must": ["900"], "must_not": []}, "900 available", grounding_issues=["numbers not found: 2"])
+    assert ok is False and det["reasons"] == ["ungrounded"]
+    assert run_eval.score({"must": ["a|b"], "must_not": ["x"]}, "B and x")[1]["violations"] == ["x"]
+
+
+def test_legacy_reports_are_normalized_not_reinterpreted():
+    root, _ = _run_eval_module()
+    import summary
+    for name, viol in (("2026-11-23_dev_ollama_qwen2.5-3b", 1), ("2026-11-23_dev_ollama_qwen2.5-7b", 1)):
+        s, rows, _ = summary.load(os.path.join(root, "reports", "history", name + ".json"))
+        assert s["schema_version"] == 1 and s["probe_violations"] == 0 and s["probe_cases"] == 10
+        assert round(s["forbidden_claim_rate"] * s["cases"]) == viol and s["cases"] == 20
+
+
+def test_summary_check_detects_a_stale_table(tmp_path, monkeypatch):
+    root, _ = _run_eval_module()
+    import summary
+    assert summary.main(["--check"]) == 0
+    monkeypatch.setattr(summary, "tables", lambda: "a different table\n")
+    assert summary.main(["--check"]) == 1
+
+
+def test_wilson_and_mcnemar():
+    _, run_eval = _run_eval_module()
+    assert run_eval.wilson(19, 20) == (0.7639, 0.9911) and run_eval.wilson(0, 10)[1] == 0.2775
+    assert run_eval.mcnemar_exact(3, 0) == 0.25 and run_eval.mcnemar_exact(5, 1) == 0.21875
 
 
 # ---------------------------------------------------------------- demo credentials and first start (audit PP-11, PP-15)
