@@ -1,18 +1,20 @@
-# One-command start:  docker compose up --build   ->  http://localhost:8501
+# One-command start:  docker compose up --build   ->  http://localhost:8501  (published on this machine only)
 # Without any setting the app runs in offline rules mode (no LLM, no key). To use a model, set the variables in a
 # local .env file next to this file (see .env.example). The .env file is git-ignored.
 services:
   partpilot:
     build: .
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"   # loopback only: the demo is not reachable from other machines
     environment:
       PARTPILOT_LLM_PROVIDER: ${PARTPILOT_LLM_PROVIDER:-offline}
       PARTPILOT_MODEL: ${PARTPILOT_MODEL:-}
       PARTPILOT_API_KEY: ${PARTPILOT_API_KEY:-}
       # Ollama running on the host machine: PARTPILOT_BASE_URL=http://host.docker.internal:11434/v1
       PARTPILOT_BASE_URL: ${PARTPILOT_BASE_URL:-}
-      # empty -> a random demo password is generated and printed once in the container log
+      # set -> one SHARED demo password for all demo accounts; empty -> one random password per account, written to
+      # /app/state/demo_credentials.txt in the volume (never printed):
+      #   docker compose exec partpilot cat state/demo_credentials.txt
       PARTPILOT_DEMO_PASSWORD: ${PARTPILOT_DEMO_PASSWORD:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"

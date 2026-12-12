@@ -30,10 +30,10 @@ EXAMPLES = {
 
 @st.cache_resource
 def _prepare():
-    done, pw = bootstrap.ensure_data(), bootstrap.ensure_accounts()
-    if pw:  # shown once in the server console only, never in the page
-        print("PartPilot demo accounts created; password for every demo account (shown once):", pw, flush=True)
-    return done, pw
+    done, path = bootstrap.ensure_data(), bootstrap.ensure_accounts()
+    if path:  # only the file location is printed, never a password
+        print("PartPilot demo accounts created; per-account passwords are in", path, flush=True)
+    return done, path
 
 
 done, generated_pw = _prepare()
@@ -50,7 +50,7 @@ def login_view():
     st.caption("Role-aware parts and material-planning assistant over open-hardware BOMs (Arduino UNO Rev3, Raspberry Pi Pico, "
                "Prusa i3 MK3S+). Stock, POs, prices, suppliers and plants are synthetic.")
     if generated_pw:
-        st.info("Demo accounts were just created. The generated password is printed in the server console.")
+        st.info("Demo accounts were just created with one random password each; see state/demo_credentials.txt on the server.")
     left, right = st.columns([1, 1.3])
     with left:
         with st.form("login"):
@@ -66,7 +66,8 @@ def login_view():
                 st.rerun()
             st.error("Login failed.")
     with right:
-        st.markdown("**Demo accounts** (one password for all, set by whoever runs the demo):")
+        st.markdown("**Demo accounts** (local demo identities; passwords in state/demo_credentials.txt, or one shared demo "
+                    "password if PARTPILOT_DEMO_PASSWORD was set):")
         st.dataframe(pd.DataFrame([
             ("planner", "Supply Planner", "whole company, costs only as commodity averages"),
             ("po_boards / po_printers", "Product Owner", "one product line"),

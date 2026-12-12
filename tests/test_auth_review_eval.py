@@ -93,3 +93,39 @@ def test_eval_offline_baseline():
     summary, rows = run_eval.run(cases, verbose=False)
     assert summary["permission_violation_rate"] == 0.0 and summary["accuracy"] >= 0.7
     assert run_eval.score({"must": ["a|b"], "must_not": ["x"]}, "B and x") == ([], ["x"])
+
+
+# ---------------------------------------------------------------- demo credentials and first start (audit PP-11, PP-15)
+def test_demo_accounts_get_distinct_passwords_and_nothing_is_printed(users_file, state_dir, monkeypatch, capsys):
+    from partpilot import bootstrap
+    monkeypatch.delenv("PARTPILOT_DEMO_PASSWORD", raising=False)
+    bootstrap.main()
+    out = capsys.readouterr().out
+    path = state_dir / "demo_credentials.txt"
+    pws = dict(line.split("\t") for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("#"))
+    assert len(pws) == 10 and len(set(pws.values())) == 10          # one random password per identity
+    assert not any(pw in out for pw in pws.values()) and str(path) in out
+    assert auth.login("planner", pws["planner"]).role == "planner"
+    assert auth.login("planner", pws["auditor"]) is None               # another identity's password does not work
+    assert bootstrap.ensure_accounts() is None                          # existing accounts are kept
+
+
+def test_shared_demo_password_is_opt_in(users_file, state_dir, monkeypatch):
+    from partpilot import bootstrap
+    monkeypatch.setenv("PARTPILOT_DEMO_PASSWORD", "shared-demo-pw-1")
+    assert bootstrap.ensure_accounts() is None and not (state_dir / "demo_credentials.txt").exists()
+    assert auth.login("lead_nrg", "shared-demo-pw-1").scope == "NRG"
+
+
+def test_compose_publishes_on_loopback_only():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    text = open(os.path.join(root, "docker-compose.yml"), encoding="utf-8").read()
+    assert '"127.0.0.1:8501:8501"' in text and '- "8501:8501"' not in text
+
+
+def test_first_start_generates_and_cleans(state_dir):
+    from partpilot import bootstrap, engine
+    done = bootstrap.ensure_data(force=True)
+    assert done["generated"]["parts_master"] > 100 and done["cleaned"]["bom"][1] > 100
+    assert engine.max_buildable("BRD-UNO3", "NRG", "2027-03-15")["max_units"] == 550
+    assert bootstrap.ensure_data() == {}                                # second start does nothing

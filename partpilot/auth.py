@@ -61,11 +61,12 @@ def login(username, password) -> User | None:
     return User(username.strip(), u["role"], u["scope"])
 
 
-def init_from_csv(path, password):
+def init_from_csv(path, password=None, passwords: dict | None = None):
+    """Create accounts from a CSV; one shared `password` or a per-account `passwords` mapping."""
     with open(path, encoding="utf-8-sig") as f:
         accounts = [(r["username"].strip(), r["role"].strip(), r["scope"].strip()) for r in csv.DictReader(f) if r.get("username")]
     for u, r, sc in accounts:
-        add(u, r, sc, password)
+        add(u, r, sc, (passwords or {}).get(u) or password)
     return len(accounts)
 
 
