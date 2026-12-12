@@ -1,7 +1,8 @@
 """Roles, data scope and field sensitivity. Enforced in Python BEFORE any data reaches the LLM:
 the tools only ever hand the model results that were already filtered for the logged-in user.
 
-Field sensitivity: general (most fields) | sensitive (SupplierName, MfrPartNo, Manufacturer) | restricted (UnitCostUSD, UnitPriceUSD)
+Field sensitivity: general (most fields, incl. manufacturer and MPN, which are public design identifiers in the open BOMs)
+                 | sensitive (SupplierName: who we buy from) | restricted (UnitCostUSD, UnitPriceUSD)
 
   planner             Supply Planner      whole company; general = detail, sensitive and restricted = aggregate only
   product_owner       Product Owner       own product line (BRD or PRN) incl. direct substitutes; sensitive = aggregate,
@@ -12,7 +13,9 @@ Field sensitivity: general (most fields) | sensitive (SupplierName, MfrPartNo, M
                                           approves pending substitutes and review items of the own commodities
   auditor             Auditor             no parts data; reads audit metadata and runs the cleaning job
 
-Aggregates over fewer than 3 records are answered as "fewer than 3".
+Aggregates over fewer than 3 records are answered as "fewer than 3". Cost statistics are only given per commodity code:
+commodity codes split the components into non-overlapping groups, so two allowed groups can never be subtracted to
+reveal one part's cost (overlapping groups such as two products that differ by one part could).
 """
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ from functools import lru_cache
 from . import engine as E
 from .normalize import COMMODITY_GROUPS, PLANTS, PRODUCT_LINES, line_of_product, part_type_of
 
-SENSITIVE = {"SupplierName", "MfrPartNo", "Manufacturer"}
+SENSITIVE = {"SupplierName"}
 RESTRICTED = {"UnitCostUSD", "UnitPriceUSD"}
 ROLES = {"planner": "Supply Planner", "product_owner": "Product Owner", "plant_lead": "Plant Materials Lead",
          "component_engineer": "Component Engineer", "auditor": "Auditor"}

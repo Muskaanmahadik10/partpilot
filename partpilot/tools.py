@@ -49,7 +49,7 @@ def part_info(user: User, part: str):
     rec = user.filter_record(dict(D.parts[part]))
     out = {"part": rec, "attributes": D.attrs.get(part, {})}
     if user.sensitive_level() == "aggregate":
-        out["note_sensitive"] = "Supplier, manufacturer and MPN are visible to your role only as aggregates (supplier_price_stats)."
+        out["note_sensitive"] = "Supplier names are visible to your role only as aggregates (supplier_price_stats)."
     if user.price_level() != "detail":
         out["note_price"] = "The unit cost of an individual part is not visible to your role." + (
             " Statistics over a predefined group of 3+ parts are available via supplier_price_stats." if user.price_level() == "aggregate" else "")
@@ -176,12 +176,14 @@ def supplier_price_stats(user: User, parts: list | None = None, group: str = "")
     if user.price_level() == "detail":
         out["unit_cost_usd"] = {r["PartNo"]: r["UnitCostUSD"] for r in recs}
     elif user.price_level() == "aggregate":
-        if not g:  # arbitrary lists would let overlapping queries be subtracted to recover one part's cost
-            out["unit_cost_aggregate"] = "only available per predefined group: pass group = a product/assembly or a commodity code"
-        else:
+        if g in COMMODITIES:
             out["group"] = g
             out["unit_cost_aggregate"] = aggregate([r["UnitCostUSD"] for r in recs], "stats")
-        out["note_price"] = "Unit costs are restricted: only statistics over predefined groups that do not identify parts."
+        else:  # lists, products and assemblies overlap; overlapping groups can be subtracted to recover one part's cost
+            out["unit_cost_aggregate"] = ("only available per commodity code (e.g. group = CA): commodity groups do not "
+                                          "overlap, while products, assemblies or part lists do and could be subtracted to "
+                                          "reveal a single part's cost")
+        out["note_price"] = "Unit costs are restricted: only statistics per commodity code that do not identify parts."
     else:
         out["note_price"] = "Unit costs are restricted and not visible to your role at all."
     return out
@@ -246,7 +248,7 @@ SCHEMAS = [
     _schema("max_buildable", "Maximum product units buildable at a plant on a date from available stock (+ open POs, + legal substitutes) and the limiting parts.", {"product": S, "plant": PLANT, "date": DATE, "include_open_po": B, "use_alternates": B}, ["product", "plant", "date"]),
     _schema("substitution_capacity", "For a primary part on a direct parent assembly: legal substitutes, which parts must switch together (matched set) and how many assemblies the substitutes' stock covers.", {"primary": S, "parent": S, "plant": PLANT, "date": DATE, "include_open_po": B, "product": S}, ["primary", "parent", "plant", "date"]),
     _schema("position_capacity", "Maximum assemblies buildable from the part(s) at one reference-designator position (e.g. Y1, PC1,PC2) incl. legal substitutes.", {"assembly": S, "refdes": S, "plant": PLANT, "date": DATE, "qty": N, "include_open_po": B}, ["assembly", "refdes", "plant", "date", "qty"]),
-    _schema("supplier_price_stats", "Supplier names and unit costs, automatically restricted by role (detail / aggregate / none).", {"parts": {"type": "array", "items": S}, "group": {"type": "string", "description": "product/assembly part number (its BOM components) or commodity code like CA; required for cost statistics of aggregate-only roles"}}),
+    _schema("supplier_price_stats", "Supplier names and unit costs, automatically restricted by role (detail / aggregate / none).", {"parts": {"type": "array", "items": S}, "group": {"type": "string", "description": "product/assembly part number (its BOM components) or commodity code like CA; aggregate-only roles get cost statistics per commodity code only"}}),
     _schema("lead_time_impact", "Impact of a lead-time change: products using the part, supply by plant, open POs, substitutes.", {"part": S, "new_lead_days": I, "from_date": DATE, "product_line": S}, ["part", "new_lead_days", "from_date"]),
     _schema("pending_review", "Component engineers only: pending review items for the engineer's commodities.", {}),
 ]

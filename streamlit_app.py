@@ -17,7 +17,7 @@ st.set_page_config(page_title="PartPilot", page_icon="🧭", layout="wide")
 EXAMPLES = {
     "planner": ["How many BRD-UNO3 can North Ridge build on 2027-03-15 using stock, open POs and approved substitutes?",
                 "Shortage for 120 PRN-MK3S at Bay Haven on 2027-03-20 without open POs",
-                "What is the average unit cost of the BRD-PICO components?"],
+                "What is the average unit cost of the capacitors (commodity CA)?"],
     "product_owner": ["Which products use the ESD bag PK-1001?",
                       "How many PRN-MK3S can Bay Haven build on 2027-03-20 including open POs?"],
     "plant_lead": ["How much RP2040 stock is available at North Ridge on 2027-03-15?",
@@ -68,7 +68,7 @@ def login_view():
     with right:
         st.markdown("**Demo accounts** (one password for all, set by whoever runs the demo):")
         st.dataframe(pd.DataFrame([
-            ("planner", "Supply Planner", "whole company, costs only as group averages"),
+            ("planner", "Supply Planner", "whole company, costs only as commodity averages"),
             ("po_boards / po_printers", "Product Owner", "one product line"),
             ("lead_nrg / lead_bhv", "Plant Materials Lead", "own plant's stock and POs"),
             ("eng_passives / eng_semis / ...", "Component Engineer", "own commodity group, approves substitutes"),

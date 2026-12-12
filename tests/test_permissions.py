@@ -52,7 +52,7 @@ def test_field_sensitivity(users, pn):
     lead = run(users["lead_nrg"], "part_info", part=rp)["part"]
     assert lead["SupplierName"] and "UnitCostUSD" not in lead
     plan = run(users["planner"], "part_info", part=rp)["part"]
-    assert "SupplierName" not in plan and "UnitCostUSD" not in plan and "MfrPartNo" not in plan
+    assert "SupplierName" not in plan and "UnitCostUSD" not in plan and plan["MfrPartNo"] == "RP2040"
     eng = run(users["eng_semis"], "part_info", part=rp)["part"]
     assert eng["UnitCostUSD"] == 0.8 and eng["SupplierName"]
     assert "Remark" not in json.dumps(run(users["eng_passives"], "alternates", primary="CA-1001"))
@@ -62,7 +62,7 @@ def test_field_sensitivity(users, pn):
 def test_aggregates_fewer_than_three_and_no_subtraction(users, pn):
     pl = users["planner"]
     assert run(pl, "supplier_price_stats", group="SW")["unit_cost_aggregate"] == {"count": "fewer than 3"}
-    r = run(pl, "supplier_price_stats", group="BRD-PICO")["unit_cost_aggregate"]
+    r = run(pl, "supplier_price_stats", group="CA")["unit_cost_aggregate"]
     assert set(r) == {"count", "avg"} and r["count"] >= 3
     lst = run(pl, "supplier_price_stats", parts=[pn("RP2040"), "mc-1003", " MC-1003 "])
     assert isinstance(lst["unit_cost_aggregate"], str)                     # arbitrary lists: no cost stats at all
@@ -128,3 +128,34 @@ def test_other_tools_smoke(users, pn):
     assert "permission_denied" in run(pl, "pending_review")
     assert run(users["eng_semis"], "pending_review")["count"] >= 1
     assert T.call(pl, "part_info", {"part": "BRD-UNO3"}).startswith("{")
+
+
+def test_no_cost_recovery_by_subtracting_overlapping_groups(users):
+    """BRD-PICOH = BRD-PICO + one header: averages over both would reveal the header's unit cost (audit PP-06)."""
+    pl = users["planner"]
+    for g in ("BRD-PICO", "BRD-PICOH", "ASM-21000"):
+        assert isinstance(run(pl, "supplier_price_stats", group=g)["unit_cost_aggregate"], str), g
+    from partpilot.normalize import COMMODITY_GROUPS
+    from partpilot import engine as E
+    seen = set()
+    for codes in COMMODITY_GROUPS.values():                        # allowed groups are disjoint
+        for c in codes:
+            members = {p for p, r in E.data().parts.items() if r["Commodity"] == c}
+            assert not (members & seen)
+            seen |= members
+
+
+def test_mpn_policy_is_the_same_for_search_resolution_and_projection(users, pn):
+    """Five-role matrix (audit PP-10): MPN is a general field. Every role that may see the part can search it, resolve it
+    and read it; scope still decides which parts exist for the role; supplier names stay aggregate for planner/PO."""
+    rp, einsy = pn("RP2040"), pn("Mainboard Einsy RAMBo 1.1a (bought module)")
+    for name in ("planner", "po_boards", "lead_nrg", "eng_semis"):
+        u = users[name]
+        assert run(u, "search_parts", query="RP2040")["matches"][0]["part"] == rp, name
+        info = run(u, "part_info", part="RP2040")                    # alias resolved to the same part
+        assert info["part"]["PartNo"] == rp and info["part"]["MfrPartNo"] == "RP2040", name
+        assert ("SupplierName" in info["part"]) == (u.sensitive_level() == "detail"), name
+    po = users["po_boards"]                                          # out of scope: same denial for alias and number
+    assert run(po, "part_info", part="MD-1001").keys() == {"permission_denied"}
+    assert run(po, "search_parts", query="Einsy")["count"] == 0 and einsy == "MD-1001"
+    assert "permission_denied" in run(users["auditor"], "search_parts", query="RP2040")
