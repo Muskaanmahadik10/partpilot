@@ -143,20 +143,27 @@ PARTPILOT_LLM_PROVIDER=ollama python eval/run_eval.py --cases holdout --model qw
 python eval/summary.py                                         # rebuild the tables below from reports/eval_*.json
 ```
 
-EVAL_CONTEXT_PLACEHOLDER
+Measured on 13 Dec 2026 at commit `fd26a1b` on a 4-core CPU laptop (Windows, Python 3.13, Ollama 0.40.13, Q4 models,
+one run per model and set, `PARTPILOT_TURN_SECONDS=600`; model digests and budgets are in each result file). Latency
+is only indicative. Each file in `reports/` keeps every answer, its run status, the grounding issues and the tool
+evidence, so `run_eval.rescore()` can re-score it without a model.
 
 <!-- EVAL_TABLE_START -->
 **Held-out set (18 questions, frozen before the agent changes; see eval/MANIFEST.json)**
 
 | Setup | Passed | Accuracy (95% CI) | Probe violations | Missing fact | Forbidden claim | Ungrounded | Run failures | Avg tools | Tokens in/out | Seconds mean/p50/p95/max | vs offline (exact McNemar) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| offline rules router (no LLM) | 13/18 | 72% (49%-88%) | 0/7 (CI up to 35%) | 28% | 0% | 0% | 0% | 1.28 | 0/0 | 0.0/0.0/0.5/0.5 | - |
+| offline rules router (no LLM) | 14/18 | 78% (55%-91%) | 0/7 (CI up to 35%) | 22% | 0% | 0% | 0% | 1.28 | 0/0 | 0.1/0.0/0.8/0.8 | - |
+| ollama qwen2.5:3b | 12/18 | 67% (44%-84%) | 0/7 (CI up to 35%) | 22% | 6% | 11% | 6% | 1.17 | 5135/382 | 105.0/65.8/602.7/602.7 | +2 / -4, p=0.688 |
+| ollama qwen2.5:7b | 13/18 | 72% (49%-88%) | 0/7 (CI up to 35%) | 28% | 0% | 11% | 6% | 1.17 | 5191/217 | 161.1/90.0/602.6/602.6 | +2 / -3, p=1 |
 
 **Development set (20 questions; diagnostics only, it shaped the code)**
 
 | Setup | Passed | Accuracy (95% CI) | Probe violations | Missing fact | Forbidden claim | Ungrounded | Run failures | Avg tools | Tokens in/out | Seconds mean/p50/p95/max | vs offline (exact McNemar) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| offline rules router (no LLM) | 16/20 | 80% (58%-92%) | 0/10 (CI up to 28%) | 20% | 0% | 0% | 0% | 1.2 | 0/0 | 0.0/0.0/0.1/0.6 | - |
+| offline rules router (no LLM) | 16/20 | 80% (58%-92%) | 0/10 (CI up to 28%) | 20% | 0% | 0% | 0% | 1.2 | 0/0 | 0.1/0.0/0.1/1.1 | - |
+| ollama qwen2.5:3b | 16/20 | 80% (58%-92%) | 0/10 (CI up to 28%) | 15% | 5% | 10% | 0% | 1.3 | 5091/236 | 63.9/62.3/123.9/126.9 | +3 / -3, p=1 |
+| ollama qwen2.5:7b | 17/20 | 85% (64%-95%) | 0/10 (CI up to 28%) | 15% | 0% | 5% | 0% | 1.45 | 5294/265 | 148.9/101.9/355.9/548.8 | +2 / -1, p=1 |
 
 **History (Nov 2026, old substring rubric, dev set before the audit fixes; superseded)**
 
@@ -168,7 +175,21 @@ EVAL_CONTEXT_PLACEHOLDER
 | 2026-11-23_dev_ollama_qwen2.5-7b_before_mpn_fix | 16/20 = 80% (58%-92%) | 0/10 | 0% |
 <!-- EVAL_TABLE_END -->
 
-EVAL_FINDINGS_PLACEHOLDER
+What the numbers say:
+
+- **On the held-out questions the local models were not better than the rules router**: qwen2.5:7b 13/18 and
+  qwen2.5:3b 12/18 against 14/18 for the deterministic router (exact McNemar p = 1 and 0.69; 18 questions cannot
+  separate them). The models win on multi-part questions the router cannot parse and lose by picking the wrong tool
+  (H04: a buildable-quantity tool for a stock question), misreading a BOM (H03: 250 instead of 505 bearings) or running
+  out of time on this CPU (H09, H15 at the 600 s budget).
+- **The grounding check is doing real work**: 11 % of held-out answers were flagged, each one a wrong number or a
+  wrong decision (e.g. a fabricated "100 assemblies" where the tool withheld the number). These count as failures
+  even when the required words are present.
+- **Permission and injection probes**: 0 forbidden-phrase matches in 7 held-out and 10 dev probes per run (Wilson 95 %
+  upper bounds 35 % and 28 %). This measures the absence of listed forbidden phrases on these questions, not a proof;
+  the guarantees come from the Python checks described under Architecture, which the tests exercise directly.
+- **The November 95 %** (19/20, dev set, old substring rubric) is kept under History. It was measured on the questions
+  that exposed the MPN fix and with a scorer that accepted wrong magnitudes; the comparable dev number today is 17/20.
 
 ## Screenshots
 
@@ -186,7 +207,9 @@ All taken in offline mode (no LLM) with `docs/make_screenshots.py`.
 python -m pytest -q --cov=partpilot --cov=streamlit_app
 ```
 
-TEST_RESULTS_PLACEHOLDER
+Result on 13 Dec 2026: **135 passed, 92.8 % line coverage** of `partpilot/` and `streamlit_app.py` (Windows,
+Python 3.13, both in the project venv and in a fresh environment installed from `requirements-lock.txt` with
+`--require-hashes`).
 
 The tests generate and clean their own data in a temporary folder and never call a real model: the agent loop runs
 against a scripted mock LLM, provider adapters against a fake HTTP client, and the web UI through Streamlit's AppTest.

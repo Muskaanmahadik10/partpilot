@@ -72,7 +72,7 @@ def tables():
                 "Run failures | Avg tools | Tokens in/out | Seconds mean/p50/p95/max | vs offline (exact McNemar) |",
                 "|---|---|---|---|---|---|---|---|---|---|---|---|"]
         base = next(((s, r) for s, r, _ in items if s["provider"] == "offline"), None)
-        for s, rows, env in sorted(items, key=lambda x: (x[0]["provider"] != "offline", x[0]["model"])):
+        for s, rows, _env in sorted(items, key=lambda x: (x[0]["provider"] != "offline", x[0]["model"])):
             cmp = "-"
             if base and s["provider"] != "offline":
                 b = {r["id"]: r["pass"] for r in base[1]}

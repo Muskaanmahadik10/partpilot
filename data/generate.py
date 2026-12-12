@@ -507,7 +507,7 @@ def build(seed=SEED):
     alts.append(dict(alts[7], SubID="SUB-0103", Status="approved?", AltPartNo=P["AMS1117-5.0"], Priority=5))  # unknown status
     alts.append(dict(alts[11], SubID="SUB-0104", ValidFrom="2026-09-01", ValidTo="2026-03-01"))  # reversed validity
     family = {}
-    for k, r in parts.items():
+    for _k, r in parts.items():
         family[r["PartNo"]] = r["source"].split(":")[0] if r["source"] != "synthetic record" else "synthetic"
     for code, (an, _) in ASSEMBLIES.items():
         family[an] = {"UNO": "uno_r3.csv", "PIC": "pico.csv", "MK3": "mk3s_plus.csv"}[code[:3]] + " (assembly grouping)"
