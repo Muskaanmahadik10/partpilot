@@ -129,7 +129,7 @@ def test_ollama_request_shape(monkeypatch):
     assert seen["body"]["tools"][0]["type"] == "function" and out["content"][0]["text"] == "hi"
 
 
-# ---------------------------------------------------------------- grounding regressions (audit PP-03)
+# ---------------------------------------------------------------- grounding regressions (code review PP-03)
 import os as _os  # noqa: E402
 
 from partpilot import grounding as G  # noqa: E402
@@ -189,7 +189,7 @@ def test_grounded_answer_gets_warning_and_facts(users, state_dir, pn):
     assert "usable IC-1006 (SUB-0008)" in conv.last_facts and "15.0 < 20.0" in conv.last_facts
 
 
-# ---------------------------------------------------------------- reliability and budgets (audit PP-08, PP-09)
+# ---------------------------------------------------------------- reliability and budgets (code review PP-08, PP-09)
 def _rows(state_dir):
     return [json.loads(x) for x in (state_dir / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
 
@@ -258,7 +258,7 @@ def test_unknown_hosted_price_is_none_not_zero():
     assert llm.cost_usd("claude-haiku-5-5", 1_000_000, 0, "anthropic") == 1.0
 
 
-# ---------------------------------------------------------------- data flow and retention (audit PP-12)
+# ---------------------------------------------------------------- data flow and retention (code review PP-12)
 def test_audit_is_metadata_only_by_default_and_trimmed(users, state_dir, monkeypatch):
     conv = A.Conversation(users["planner"], chat=MockLLM([tool("part_info", {"part": "BRD-UNO3"}), text("BRD-UNO3 is a board.")]))
     conv.ask("secret question text")

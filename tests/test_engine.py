@@ -110,7 +110,7 @@ def test_pending_approval_makes_substitute_usable(pn, state_dir):
     assert ok == {pn("GD25Q16CEIGR")}
 
 
-# ---------------------------------------------------------------- allocation regressions (audit PP-01 / PP-02)
+# ---------------------------------------------------------------- allocation regressions (code review PP-01 / PP-02)
 from datetime import date as _date  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 from unittest.mock import patch  # noqa: E402

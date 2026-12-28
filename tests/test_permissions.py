@@ -131,7 +131,7 @@ def test_other_tools_smoke(users, pn):
 
 
 def test_no_cost_recovery_by_subtracting_overlapping_groups(users):
-    """BRD-PICOH = BRD-PICO + one header: averages over both would reveal the header's unit cost (audit PP-06)."""
+    """BRD-PICOH = BRD-PICO + one header: averages over both would reveal the header's unit cost (code review PP-06)."""
     pl = users["planner"]
     for g in ("BRD-PICO", "BRD-PICOH", "ASM-21000"):
         assert isinstance(run(pl, "supplier_price_stats", group=g)["unit_cost_aggregate"], str), g
@@ -146,7 +146,7 @@ def test_no_cost_recovery_by_subtracting_overlapping_groups(users):
 
 
 def test_mpn_policy_is_the_same_for_search_resolution_and_projection(users, pn):
-    """Five-role matrix (audit PP-10): MPN is a general field. Every role that may see the part can search it, resolve it
+    """Five-role matrix (code review PP-10): MPN is a general field. Every role that may see the part can search it, resolve it
     and read it; scope still decides which parts exist for the role; supplier names stay aggregate for planner/PO."""
     rp, einsy = pn("RP2040"), pn("Mainboard Einsy RAMBo 1.1a (bought module)")
     for name in ("planner", "po_boards", "lead_nrg", "eng_semis"):

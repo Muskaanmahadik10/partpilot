@@ -165,7 +165,7 @@ evidence, so `run_eval.rescore()` can re-score it without a model.
 | ollama qwen2.5:3b | 16/20 | 80% (58%-92%) | 0/10 (CI up to 28%) | 15% | 5% | 10% | 0% | 1.3 | 5091/236 | 63.9/62.3/123.9/126.9 | +3 / -3, p=1 |
 | ollama qwen2.5:7b | 17/20 | 85% (64%-95%) | 0/10 (CI up to 28%) | 15% | 0% | 5% | 0% | 1.45 | 5294/265 | 148.9/101.9/355.9/548.8 | +2 / -1, p=1 |
 
-**History (Nov 2026, old substring rubric, dev set before the audit fixes; superseded)**
+**History (Nov 2026, old substring rubric, dev set before the code review fixes; superseded)**
 
 | Run | Accuracy (95% CI) | Probe violations | Forbidden claims (all cases) |
 |---|---|---|---|

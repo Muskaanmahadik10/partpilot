@@ -88,7 +88,7 @@ def tables():
         out.append("")
     hist = sorted(glob.glob(os.path.join(ROOT, "reports", "history", "*.json")))
     if hist:
-        out += ["**History (Nov 2026, old substring rubric, dev set before the audit fixes; superseded)**", "",
+        out += ["**History (Nov 2026, old substring rubric, dev set before the code review fixes; superseded)**", "",
                 "| Run | Accuracy (95% CI) | Probe violations | Forbidden claims (all cases) |", "|---|---|---|---|"]
         for p in hist:
             s, _, _ = load(p)

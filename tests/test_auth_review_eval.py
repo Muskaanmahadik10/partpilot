@@ -139,7 +139,7 @@ def test_wilson_and_mcnemar():
     assert run_eval.mcnemar_exact(3, 0) == 0.25 and run_eval.mcnemar_exact(5, 1) == 0.21875
 
 
-# ---------------------------------------------------------------- demo credentials and first start (audit PP-11, PP-15)
+# ---------------------------------------------------------------- demo credentials and first start (code review PP-11, PP-15)
 def test_demo_accounts_get_distinct_passwords_and_nothing_is_printed(users_file, state_dir, monkeypatch, capsys):
     from partpilot import bootstrap
     monkeypatch.delenv("PARTPILOT_DEMO_PASSWORD", raising=False)
